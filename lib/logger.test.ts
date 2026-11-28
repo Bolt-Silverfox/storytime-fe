@@ -1273,6 +1273,18 @@ describe('expected failures', () => {
     expect(spies.error).toHaveBeenCalledTimes(2);
   });
 
+  it('reports the status it classified for a non-axios error', () => {
+    const err = Object.assign(new Error('x'), {
+      status: 500,
+      response: { status: 401 },
+    });
+    logger.error('Failed to fetch kids', err, { expected: 'auto' });
+    expect(spies.error).not.toHaveBeenCalled();
+    expect(spies.warn.mock.calls[0]).toContainEqual(
+      expect.objectContaining({ status: 401 })
+    );
+  });
+
   it('reads every property of a thrown value at most once', () => {
     const reads = new Map<string, number>();
     const counted = <T extends object>(label: string, target: T): T =>

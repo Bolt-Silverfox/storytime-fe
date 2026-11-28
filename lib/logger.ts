@@ -636,7 +636,11 @@ function cleanRecord(
   ) {
     record.code = code;
   }
-  Object.assign(record, snapshot.numbers);
+  Object.assign(
+    record,
+    snapshot.numbers,
+    snapshot.status === undefined ? {} : { status: snapshot.status }
+  );
   const cause = safeRead(() => source.cause, THREW);
   if (cause === THREW) {
     record.cause = UNREADABLE;

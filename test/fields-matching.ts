@@ -67,7 +67,8 @@ export function fieldsMatching(value: unknown, callerNeedle: Needle): string[] {
         ? (key: PropertyKey) =>
             key === 'length' ||
             (typeof key === 'string' &&
-              /^\d+$/.test(key) &&
+              Number.isInteger(Number(key)) &&
+              String(Number(key)) === key &&
               Number(key) < primitive.length)
         : () => false;
     const errorFields =

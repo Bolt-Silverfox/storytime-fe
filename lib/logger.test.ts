@@ -1150,6 +1150,64 @@ describe('isExpectedFailure', () => {
     expect(isExpectedFailure(error)).toBe(expected);
   });
 
+  const throwing = () => {
+    throw new Error('getter');
+  };
+
+  it.each([
+    [
+      'top-level status',
+      {
+        response: { status: 401 },
+        get status() {
+          return throwing();
+        },
+      },
+    ],
+    [
+      'name and code',
+      {
+        response: { status: 401 },
+        get name() {
+          return throwing();
+        },
+        get code() {
+          return throwing();
+        },
+      },
+    ],
+    [
+      'response status, with a valid top-level status',
+      {
+        get response() {
+          return throwing();
+        },
+        status: 401,
+      },
+    ],
+  ])('an unreadable %s does not hide a valid status', (_name, error) => {
+    expect(isExpectedFailure(error)).toBe(true);
+  });
+
+  it('the HTTP summary picks the same status when a fallback is unreadable', () => {
+    logger.error(
+      'Failed to fetch kids',
+      {
+        isAxiosError: true,
+        config: { url: '/kids/7', method: 'get' },
+        response: { status: 401 },
+        get status() {
+          return throwing();
+        },
+      },
+      { expected: true }
+    );
+    expect(sentry.captureMessage).toHaveBeenCalledWith(
+      'Expected failure: unauthorised GET /kids/:id',
+      expect.objectContaining({ level: 'warning' })
+    );
+  });
+
   it('returns false when reading the error throws', () => {
     const hostile = new Proxy(
       {},

@@ -22,13 +22,13 @@ import {
 
 const sentry = vi.mocked(Sentry);
 
-const httpError = (url: string, status?: number) => {
+const httpError = (url: string, status?: number, request: unknown = {}) => {
   const config = { url, method: 'get', headers: new AxiosHeaders() };
   const err = new AxiosError(
     status ? `Request failed with status code ${status}` : 'Network Error',
     status ? 'ERR_BAD_REQUEST' : 'ERR_NETWORK',
     config as never,
-    { readyState: 4 }
+    request
   );
   if (status) {
     err.response = {
@@ -134,4 +134,36 @@ describe.each(services)('%s errors', (_name, call, url, path) => {
       `Expected failure: network error GET ${path}`
     );
   });
+
+  it.each([
+    ['ERR_NETWORK', 'Network Error'],
+    ['ECONNABORTED', 'timeout of 1000ms exceeded'],
+  ])(
+    'keep %s and the endpoint when there is no request either',
+    async (code, message) => {
+      const err = httpError(url, undefined, null);
+      err.code = code;
+      err.message = message;
+      get.mockRejectedValueOnce(err);
+      const caught_ = (await caught(call)) as Record<string, unknown>;
+      expect(caught_).toMatchObject({
+        message,
+        code,
+        status: null,
+        config: { method: 'get', url },
+      });
+      const offline = vi
+        .spyOn(navigator, 'onLine', 'get')
+        .mockReturnValue(false);
+      try {
+        expect(isExpectedFailure(caught_)).toBe(true);
+        logger.error('Failed to fetch kids', caught_, {
+          expected: isExpectedFailure(caught_),
+        });
+        expect(sentry.captureException).not.toHaveBeenCalled();
+      } finally {
+        offline.mockRestore();
+      }
+    }
+  );
 });

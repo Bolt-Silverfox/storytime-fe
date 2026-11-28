@@ -469,10 +469,22 @@ function isAxiosLike(value: object): boolean {
   );
 }
 
+function httpStatus(source: object): number | undefined {
+  const nested = safeRead(
+    () => (source as { response?: { status?: unknown } }).response?.status,
+    undefined
+  );
+  if (isHttpStatus(nested)) {
+    return nested;
+  }
+  const top = safeRead(
+    () => (source as { status?: unknown }).status,
+    undefined
+  );
+  return isHttpStatus(top) ? top : undefined;
+}
+
 function httpFields(source: Record<string, unknown>): HttpFields {
-  const response = safeRead(() => source.response, undefined) as
-    | { status?: unknown }
-    | undefined;
   const requestConfig = safeRead(() => source.config, undefined) as
     | { url?: unknown; method?: unknown }
     | undefined;
@@ -481,10 +493,7 @@ function httpFields(source: Record<string, unknown>): HttpFields {
   if (isKnownCode(code)) {
     fields.code = code;
   }
-  const status = [
-    safeRead(() => response?.status, undefined),
-    safeRead(() => source.status, undefined),
-  ].find(isHttpStatus);
+  const status = httpStatus(source);
   if (status !== undefined) {
     fields.status = status;
   }
@@ -732,13 +741,6 @@ function errorEntry(
 // Expected-failure classification
 // ---------------------------------------------------------------------------
 
-interface ErrorShape {
-  name?: string;
-  code?: string;
-  status?: number;
-  response?: { status?: number };
-}
-
 /**
  * True for failures that are normal operation rather than bugs: 401 session
  * expiry, 429 rate limit, aborted/cancelled requests and network/offline
@@ -759,14 +761,15 @@ function classifyFailure(error: unknown, statuses?: number[]): boolean {
   if (!error || typeof error !== 'object') {
     return false;
   }
-  const e = error as ErrorShape;
-  if (e.name === 'AbortError' || e.name === 'CanceledError') {
+  const name = safeRead(() => (error as { name?: unknown }).name, undefined);
+  const code = safeRead(() => (error as { code?: unknown }).code, undefined);
+  if (name === 'AbortError' || name === 'CanceledError') {
     return true;
   }
-  if (e.code === 'ERR_CANCELED' || e.code === 'ERR_NETWORK') {
+  if (code === 'ERR_CANCELED' || code === 'ERR_NETWORK') {
     return true;
   }
-  const status = [e.response?.status, e.status].find(isHttpStatus);
+  const status = httpStatus(error);
   if (
     typeof status === 'number' &&
     (status === 401 || status === 429 || !!statuses?.includes(status))
@@ -777,9 +780,13 @@ function classifyFailure(error: unknown, statuses?: number[]): boolean {
     return false;
   }
   return (
-    (typeof e.code === 'string' && OFFLINE_CODES.has(e.code)) ||
-    (e.name === 'TypeError' &&
-      FETCH_FAILURE.test(String((e as { message?: unknown }).message)))
+    (typeof code === 'string' && OFFLINE_CODES.has(code)) ||
+    (name === 'TypeError' &&
+      FETCH_FAILURE.test(
+        String(
+          safeRead(() => (error as { message?: unknown }).message, undefined)
+        )
+      ))
   );
 }
 

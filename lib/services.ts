@@ -21,9 +21,11 @@ const toServiceError = (error: unknown, fallback: string) => {
         response: { status: error.response.status },
       };
     }
-    if (error.request) {
-      return { ...http, message: 'No response from server', status: null };
-    }
+    return {
+      ...http,
+      message: error.request ? 'No response from server' : error.message,
+      status: null,
+    };
   }
   return {
     message: error instanceof Error ? error.message : 'Unexpected error',

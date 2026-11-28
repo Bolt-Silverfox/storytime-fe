@@ -360,6 +360,7 @@ const V8_BARE = /^\s*at (async )?(\S{1,820})$/;
 const V8_EVAL = /^eval at [\w$.<>[\]]{1,120} \((\S{1,820})\), \S{1,820}$/;
 const COMBINATOR_FRAME =
   /^\s*at (async )?Promise\.(all|allSettled|any) \(index (\d{1,7})\)$/;
+const CAUSE_HEADER = /^\s*Caused by:/;
 const GECKO_FRAME = /^([\w$.<>/[\]*]{0,120})@(\S{0,820})$/;
 const FILE_NAME = /^[\w.-]{1,100}$/;
 const BUILD_ASSET = /^\/_next\/static\/[\w./-]{1,300}$/;
@@ -450,6 +451,9 @@ function stackFrames(stack: string, message: unknown, header: string): string {
   for (const line of stack
     .slice(bodyStart, bodyStart + MAX_STACK)
     .split(/\r?\n/)) {
+    if (CAUSE_HEADER.test(line)) {
+      break;
+    }
     const frame = stackFrame(line);
     if (frame === undefined) {
       if (frames.length) {
@@ -769,6 +773,9 @@ const OFFLINE_CODES = new Set(['ECONNABORTED', 'ETIMEDOUT']);
 const FETCH_FAILURE =
   /^(?:Failed to fetch|Load failed|NetworkError when attempting to fetch resource\.|Network Error)$/;
 
+const isFetchFailureMessage = (message: unknown) =>
+  typeof message === 'string' && FETCH_FAILURE.test(message);
+
 function classifyFailure(error: unknown, statuses?: number[]): boolean {
   if (!error || typeof error !== 'object') {
     return false;
@@ -794,10 +801,8 @@ function classifyFailure(error: unknown, statuses?: number[]): boolean {
   return (
     (typeof code === 'string' && OFFLINE_CODES.has(code)) ||
     (name === 'TypeError' &&
-      FETCH_FAILURE.test(
-        String(
-          safeRead(() => (error as { message?: unknown }).message, undefined)
-        )
+      isFetchFailureMessage(
+        safeRead(() => (error as { message?: unknown }).message, undefined)
       ))
   );
 }
@@ -933,7 +938,7 @@ const monotonicNow = () =>
 const AUTH_PATH =
   /^\/(?:api\/v1\/)?auth\/(?:login|logout|register|refresh|refresh-token|apple|google|send-verification|verify-email|request-password-reset|reset-password|validate-reset-token|change-password)(?:\/|$)/;
 const MAX_OUTAGE_KEYS = 200;
-const lastOutageEvent = new Map<string, number>();
+const lastOutageEvent = new Map<string, { at: number; reports: number }>();
 
 function maybeReportExpectedOutage(entry: ErrorEntry): void {
   const { http } = entry;
@@ -957,13 +962,17 @@ function maybeReportExpectedOutage(entry: ErrorEntry): void {
   const last = lastOutageEvent.get(key);
   if (
     last !== undefined &&
-    now >= last &&
-    now - last < OUTAGE_EVENT_INTERVAL_MS
+    now >= last.at &&
+    now - last.at < OUTAGE_EVENT_INTERVAL_MS
   ) {
     return;
   }
+  const reports = (last?.reports ?? 0) + 1;
+  const summary =
+    `Expected failure: ${network ? 'network error' : 'unauthorised'} ${http.method ?? ''} ${http.path ?? ''}`.trim();
+  // Sentry's default Dedupe drops an event identical to the previous one, so a repeat carries its report number.
   Sentry.captureMessage(
-    `Expected failure: ${network ? 'network error' : 'unauthorised'} ${http.method ?? ''} ${http.path ?? ''}`.trim(),
+    reports === 1 ? summary : `${summary} (report ${reports})`,
     {
       level: 'warning',
       tags: {
@@ -982,7 +991,7 @@ function maybeReportExpectedOutage(entry: ErrorEntry): void {
     }
   );
   lastOutageEvent.delete(key);
-  lastOutageEvent.set(key, now);
+  lastOutageEvent.set(key, { at: now, reports });
   if (lastOutageEvent.size > MAX_OUTAGE_KEYS) {
     const oldest = lastOutageEvent.keys().next().value;
     if (oldest !== undefined) {

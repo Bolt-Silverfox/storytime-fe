@@ -309,10 +309,15 @@ describe('caller context: only allow-listed keys and shapes pass', () => {
     expect(extraFor(context)).toEqual({ status: '[REDACTED]' });
     const { proxy, revoke } = Proxy.revocable({}, {});
     revoke();
-    expect(() => extraFor(proxy)).not.toThrow();
-    expect(() =>
-      logger.warn('Failed to fetch kids', proxy as never)
-    ).not.toThrow();
+    expect(extraFor(proxy)).toEqual({});
+    sentry.addBreadcrumb.mockClear();
+    logger.warn('Failed to fetch kids', proxy as never);
+    expect(sentry.addBreadcrumb).toHaveBeenCalledOnce();
+    expect(sentry.addBreadcrumb).toHaveBeenCalledWith({
+      category: 'log',
+      level: 'warning',
+      message: 'Failed to fetch kids',
+    });
   });
 
   it('tags follow the same allow-list, as strings within the tag budget', () => {
@@ -517,9 +522,14 @@ describe('thrown values: only allow-listed structure', () => {
       deep = new Error('n', { cause: deep });
     }
     logger.error('Failed to fetch kids', deep);
-    expect(JSON.stringify(sentry.captureException.mock.calls[1])).toContain(
-      '[truncated]'
-    );
+    let level: unknown = exception(1);
+    const depths: unknown[] = [];
+    while (level && typeof level === 'object') {
+      level = (level as { cause?: unknown }).cause;
+      depths.push(level);
+    }
+    expect(depths).toHaveLength(5);
+    expect(depths.at(-1)).toBe('[truncated]');
   });
 
   it('bounds the number of AggregateError members', () => {
@@ -530,6 +540,11 @@ describe('thrown values: only allow-listed structure', () => {
         'many'
       )
     );
+    expect(sentry.captureException).toHaveBeenCalledOnce();
+    const members = exception().errors as unknown[];
+    expect(members).toHaveLength(12);
+    expect(members.filter((m) => m === '[truncated]')).toHaveLength(1);
+    expect(members.at(-1)).toBe('[truncated]');
     expect(
       JSON.stringify(sentry.captureException.mock.calls).length
     ).toBeLessThan(64_000);
@@ -547,10 +562,12 @@ describe('hostile errors never stop reporting', () => {
       },
     });
     logger.error('Failed to fetch kids', err);
-    expect(spies.error).toHaveBeenCalled();
+    expect(spies.error).toHaveBeenCalledOnce();
+    expect(sentry.addBreadcrumb).toHaveBeenCalledOnce();
     expect(sentry.addBreadcrumb).toHaveBeenCalledWith(
       expect.objectContaining({ level: 'error' })
     );
+    expect(sentry.captureException).toHaveBeenCalledOnce();
     expect(exception().message).toBe('Failed to fetch kids');
   });
 
@@ -564,6 +581,7 @@ describe('hostile errors never stop reporting', () => {
       });
     }
     expect(() => logger.error('Failed to fetch kids', err)).not.toThrow();
+    expect(sentry.captureException).toHaveBeenCalledOnce();
     expect(exception().message).toBe('[unreadable]');
     expect(exception().cause).toBe('[unreadable]');
     expect(exception()).not.toHaveProperty('stack');
@@ -582,6 +600,8 @@ describe('hostile errors never stop reporting', () => {
     const { proxy: revoked, revoke } = Proxy.revocable({}, {});
     revoke();
     expect(() => logger.error('Failed to fetch kids', revoked)).not.toThrow();
+    expect(sentry.captureException).toHaveBeenCalledOnce();
+    expect(sentry.captureMessage).toHaveBeenCalledOnce();
   });
 
   it('a revoked proxy thrown as the error still reports the listed message', () => {
@@ -611,6 +631,14 @@ describe('hostile errors never stop reporting', () => {
     logger.error('Failed to fetch kids', err);
     expect(exception()).not.toHaveProperty('stack');
     expect(exception().cause as Error).not.toHaveProperty('stack');
+  });
+
+  it('marks an error that is its own cause as circular', () => {
+    const err = new Error('e');
+    Object.defineProperty(err, 'cause', { value: err });
+    logger.error('Failed to fetch kids', err);
+    expect(sentry.captureException).toHaveBeenCalledOnce();
+    expect(exception().cause).toBe('[circular]');
   });
 
   it.each([
@@ -804,6 +832,22 @@ describe('stack frames', () => {
     );
   });
 
+  it.each([
+    ['no outer frame was kept', '    at a (/app/a b.ts:1:1)'],
+    ['the outer stack has no frames', ''],
+  ])('stops at an appended cause when %s', (_name, outer) => {
+    expect(
+      stackOf(
+        [
+          ...(outer ? [outer] : []),
+          'Caused by: SyntaxError: Kq7Lm',
+          '    at Kq7Lm (/app/evil.ts:1:1)',
+        ].filter(Boolean)
+      )
+    ).toBe('Error: [omitted]');
+    expect(fieldsMatching(sinks(), 'Kq7Lm')).toEqual([]);
+  });
+
   it('a message that fakes a frame does not become one', () => {
     expect(
       stackOf(
@@ -948,7 +992,9 @@ describe('axios errors reach Sentry with context', () => {
   it('captures a copy with tags, contexts and fingerprint, without request data', () => {
     logger.error('Failed to prepare story', makeAxiosError(500));
     expect(sentry.captureException).toHaveBeenCalledOnce();
-    expect(exception().stack).toBeTruthy();
+    expect(exception().stack).toMatch(
+      /^AxiosError: Request failed with status code 500\n {4}at /
+    );
     expect(exception().name).toBe('AxiosError');
     expect(exception().status).toBe(500);
     expect(exceptionHint().tags).toMatchObject({
@@ -1072,6 +1118,29 @@ describe('expected failures', () => {
     vi.advanceTimersByTime(61_000);
     logger.error('Failed to fetch kids', networkError(), { expected: true });
     expect(sentry.captureMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('consecutive outage reports differ, so Sentry Dedupe keeps them, and group together', () => {
+    vi.useFakeTimers();
+    for (let i = 0; i < 3; i++) {
+      logger.error('Failed to fetch kids', networkError(), { expected: true });
+      vi.advanceTimersByTime(61_000);
+    }
+    const reports = sentry.captureMessage.mock.calls.map(
+      ([message, hint]) => [message, (hint as Hint).fingerprint] as const
+    );
+    expect(reports.map(([message]) => message)).toEqual([
+      'Expected failure: network error GET /kids/:id',
+      'Expected failure: network error GET /kids/:id (report 2)',
+      'Expected failure: network error GET /kids/:id (report 3)',
+    ]);
+    expect(new Set(reports.map(([, fp]) => fp.join('|'))).size).toBe(1);
+    expect(reports[0][1]).toEqual([
+      'expected-failure',
+      'network',
+      'GET',
+      '/kids/:id',
+    ]);
   });
 
   it.each([
@@ -1231,6 +1300,16 @@ describe('isExpectedFailure', () => {
       expect(isExpectedFailure(make())).toBe(offline);
     }
   );
+
+  it.each([
+    ['an object message', { toString: () => 'Failed to fetch' }],
+    ['a String object', Object('Failed to fetch')],
+  ])('an offline TypeError with %s is not expected', (_name, message) => {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    const err = new TypeError('x');
+    Object.defineProperty(err, 'message', { value: message });
+    expect(isExpectedFailure(err)).toBe(false);
+  });
 
   it('a caller status is expected online and offline', () => {
     expect(isExpectedFailure(makeAxiosError(403), { statuses: [403] })).toBe(

@@ -160,7 +160,15 @@ describe.each(services)('%s errors', (_name, call, url, path) => {
         logger.error('Failed to fetch kids', caught_, {
           expected: isExpectedFailure(caught_),
         });
+        expect(sentry.addBreadcrumb).toHaveBeenCalledOnce();
+        expect(sentry.addBreadcrumb).toHaveBeenCalledWith(
+          expect.objectContaining({
+            level: 'warning',
+            message: 'Failed to fetch kids',
+          })
+        );
         expect(sentry.captureException).not.toHaveBeenCalled();
+        expect(sentry.captureMessage).not.toHaveBeenCalled();
       } finally {
         offline.mockRestore();
       }

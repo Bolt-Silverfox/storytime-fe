@@ -843,6 +843,107 @@ describe('stack frames', () => {
   });
 });
 
+describe('property: the V8 stack grammar', () => {
+  const asset = (name: string, at: string) =>
+    `${APP}/_next/static/chunks/${name}.js:${at}`;
+  const FRAMES: [string, string][] = [
+    [
+      `    at load (${asset('a', '1:2')})`,
+      `    at load (${asset('a', '1:2')})`,
+    ],
+    [
+      `    at Object.load [as get] (${asset('a', '3:4')})`,
+      `    at Object.load (${asset('a', '3:4')})`,
+    ],
+    [
+      `    at async run (${asset('b', '5:6')})`,
+      `    at async run (${asset('b', '5:6')})`,
+    ],
+    [
+      `    at new Story (${asset('c', '7:8')})`,
+      `    at new Story (${asset('c', '7:8')})`,
+    ],
+    [
+      '    at Foo.<anonymous> (/app/lib/x.ts:9:1)',
+      '    at Foo.<anonymous> (x.ts:9:1)',
+    ],
+    [`    at ${asset('d', '2:3')}`, `    at ${asset('d', '2:3')}`],
+    [`    at async ${asset('e', '4:5')}`, `    at async ${asset('e', '4:5')}`],
+    ['    at JSON.parse (<anonymous>)', '    at JSON.parse (<anonymous>)'],
+    ['    at Array.map (native)', '    at Array.map (native)'],
+    [
+      '    at async Promise.all (index 3)',
+      '    at async Promise.all (index 3)',
+    ],
+    [
+      `    at eval (eval at load (${asset('a', '1:2')}), <anonymous>:3:4)`,
+      `    at eval (${asset('a', '1:2')})`,
+    ],
+    ['    at <anonymous>', '    at <anonymous>'],
+  ];
+  const MESSAGES = [
+    'boom',
+    'two\nlines',
+    'x\n    at Kq7Lm (evil.js:1:1)',
+    'at Kq7Lm (evil.js:1:1)',
+    'Kq7Lm\n    at async Promise.all (index 9)',
+    '    at Kq7Lm [as Kq7Lm] (evil.js:1:1)\n    at async Kq7Lm (evil.js:2:2)',
+    '',
+  ];
+  const CAUSES = [
+    '',
+    '\nCaused by: SyntaxError: Kq7Lm\n    at Kq7Lm (evil.js:1:1)',
+  ];
+
+  const report = (message: string, stack: string) => {
+    sentry.captureException.mockClear();
+    const err = new Error(message);
+    err.stack = stack;
+    logger.error('Failed to fetch kids', err);
+    return exception().stack;
+  };
+
+  it('keeps every frame, in order, and nothing from the message or a cause', () => {
+    const header = 'Error: [omitted]';
+    for (const message of MESSAGES) {
+      for (const cause of CAUSES) {
+        for (let i = 0; i < FRAMES.length; i++) {
+          const frames = [...FRAMES.slice(i), ...FRAMES.slice(0, i)];
+          const stack = `Error${message ? `: ${message}` : ''}\n${frames
+            .map(([input]) => input)
+            .join('\n')}${cause}`;
+          expect(report(message, stack)).toBe(
+            [header, ...frames.map(([, output]) => output)].join('\n')
+          );
+        }
+      }
+    }
+    expect(fieldsMatching(sinks(), 'Kq7Lm')).toEqual([]);
+  });
+
+  it('keeps only the header when the message is not in the stack', () => {
+    expect(
+      report(
+        'boom',
+        'Error: other\n    at Kq7Lm (evil.js:1:1)\n    at a (x.ts:1:1)'
+      )
+    ).toBe('Error: [omitted]');
+  });
+
+  it('keeps only the header when the message cannot be read', () => {
+    const err = new Error('x');
+    err.stack = 'Error: x\n    at Kq7Lm (evil.js:1:1)\n    at a (x.ts:1:1)';
+    Object.defineProperty(err, 'message', {
+      get() {
+        throw new Error('nope');
+      },
+    });
+    logger.error('Failed to fetch kids', err);
+    expect(exception().stack).toBe('Error: [unreadable]');
+    expect(fieldsMatching(sinks(), 'Kq7Lm')).toEqual([]);
+  });
+});
+
 describe('axios errors reach Sentry with context', () => {
   it('captures a copy with tags, contexts and fingerprint, without request data', () => {
     logger.error('Failed to prepare story', makeAxiosError(500));

@@ -354,8 +354,10 @@ const MAX_FRAMES = 30;
 const MAX_FRAME_LINE = 1_000;
 const MAX_STACK = 64_000;
 const FRAME_LOCATION = /^(\S{1,800}?):(\d{1,7}):(\d{1,7})$/;
-const V8_FRAME =
-  /^\s*at (?:((?:async |new )?[\w$.<>[\]]{1,120}) \((\S{1,820}|<anonymous>|native)\)|(\S{1,820}))$/;
+const V8_CALL =
+  /^\s*at ((?:async |new )?[\w$.<>[\]]{1,120})(?: \[as [\w$]{1,60}\])? \((.{1,1700})\)$/;
+const V8_BARE = /^\s*at (async )?(\S{1,820})$/;
+const V8_EVAL = /^eval at [\w$.<>[\]]{1,120} \((\S{1,820})\), \S{1,820}$/;
 const COMBINATOR_FRAME =
   /^\s*at (async )?Promise\.(all|allSettled|any) \(index (\d{1,7})\)$/;
 const GECKO_FRAME = /^([\w$.<>/[\]*]{0,120})@(\S{0,820})$/;
@@ -410,14 +412,17 @@ function stackFrame(line: string): string | undefined {
     const [, isAsync = '', method, index] = combinator;
     return `    at ${isAsync}Promise.${method} (index ${index})`;
   }
-  const v8 = V8_FRAME.exec(line);
-  if (v8) {
-    const [, fn, wrapped, bare] = v8;
-    const location = frameLocation(wrapped ?? bare);
-    if (location === undefined) {
-      return undefined;
-    }
-    return fn ? `    at ${fn} (${location})` : `    at ${location}`;
+  const call = V8_CALL.exec(line);
+  if (call) {
+    const [, fn, place] = call;
+    const location = frameLocation(V8_EVAL.exec(place)?.[1] ?? place);
+    return location === undefined ? undefined : `    at ${fn} (${location})`;
+  }
+  const bare = V8_BARE.exec(line);
+  if (bare) {
+    const [, isAsync = '', place] = bare;
+    const location = frameLocation(place);
+    return location === undefined ? undefined : `    at ${isAsync}${location}`;
   }
   const gecko = GECKO_FRAME.exec(line);
   if (gecko) {
@@ -430,10 +435,17 @@ function stackFrame(line: string): string | undefined {
 function stackFrames(stack: string, message: unknown, header: string): string {
   const firstLine = stack.slice(0, MAX_FRAME_LINE + 1).split(/\r?\n/, 1)[0];
   const headed = stackFrame(firstLine) === undefined;
-  const text = typeof message === 'string' ? message : '';
-  const at =
-    headed && text ? stack.slice(0, 200 + text.length).indexOf(text) : -1;
-  const bodyStart = at === -1 ? 0 : at + text.length;
+  let bodyStart = 0;
+  if (headed && message !== undefined && message !== '') {
+    if (typeof message !== 'string') {
+      return header;
+    }
+    const at = stack.slice(0, 200 + message.length).indexOf(message);
+    if (at === -1) {
+      return header;
+    }
+    bodyStart = at + message.length;
+  }
   const frames: string[] = [];
   for (const line of stack
     .slice(bodyStart, bodyStart + MAX_STACK)

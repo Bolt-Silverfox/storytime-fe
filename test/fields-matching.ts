@@ -8,6 +8,21 @@ const matches = (text: string, needle: Needle): boolean => {
   return needle.test(text);
 };
 
+const BOXED: ((this: unknown) => unknown)[] = [
+  String.prototype.valueOf,
+  Number.prototype.valueOf,
+  Boolean.prototype.valueOf,
+];
+
+const unbox = (node: object): unknown => {
+  for (const unwrap of BOXED) {
+    try {
+      return unwrap.call(node);
+    } catch {}
+  }
+  return undefined;
+};
+
 const readOwn = (node: object, key: PropertyKey): unknown => {
   try {
     return Reflect.get(node, key);
@@ -45,6 +60,11 @@ export function fieldsMatching(value: unknown, callerNeedle: Needle): string[] {
       return;
     }
     seen.add(node);
+    const primitive = unbox(node);
+    if (primitive !== undefined) {
+      visit(primitive, path);
+      return;
+    }
     const errorFields =
       node instanceof Error ? ['name', 'message', 'stack'] : [];
     for (const key of errorFields) {

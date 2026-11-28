@@ -360,7 +360,6 @@ const V8_BARE = /^\s*at (async )?(\S{1,820})$/;
 const V8_EVAL = /^eval at [\w$.<>[\]]{1,120} \((\S{1,820})\), \S{1,820}$/;
 const COMBINATOR_FRAME =
   /^\s*at (async )?Promise\.(all|allSettled|any) \(index (\d{1,7})\)$/;
-const CAUSE_HEADER = /^\s*Caused by:/;
 const GECKO_FRAME = /^([\w$.<>/[\]*]{0,120})@(\S{0,820})$/;
 const FILE_NAME = /^[\w.-]{1,100}$/;
 const BUILD_ASSET = /^\/_next\/static\/[\w./-]{1,300}$/;
@@ -417,7 +416,8 @@ function stackFrame(line: string): string | undefined {
   if (call) {
     const [, fn, place] = call;
     const location = frameLocation(V8_EVAL.exec(place)?.[1] ?? place);
-    return location === undefined ? undefined : `    at ${fn} (${location})`;
+    const isAsync = fn.startsWith('async ') ? 'async ' : '';
+    return location === undefined ? undefined : `    at ${isAsync}${location}`;
   }
   const bare = V8_BARE.exec(line);
   if (bare) {
@@ -428,38 +428,44 @@ function stackFrame(line: string): string | undefined {
   const gecko = GECKO_FRAME.exec(line);
   if (gecko) {
     const location = frameLocation(gecko[2]);
-    return location === undefined ? undefined : `${gecko[1]}@${location}`;
+    return location === undefined ? undefined : `@${location}`;
   }
   return undefined;
 }
 
-function stackFrames(stack: string, message: unknown, header: string): string {
+function headerEnd(stack: string, name: unknown, message: unknown): number {
+  if (typeof name !== 'string') {
+    return -1;
+  }
+  if (message !== undefined && typeof message !== 'string') {
+    return -1;
+  }
+  const expected = message ? `${name}: ${message}` : name;
+  const next = stack.charAt(expected.length);
+  return stack.startsWith(expected) &&
+    (next === '' || next === '\n' || next === '\r')
+    ? expected.length
+    : -1;
+}
+
+function stackFrames(
+  stack: string,
+  name: unknown,
+  message: unknown,
+  header: string
+): string {
   const firstLine = stack.slice(0, MAX_FRAME_LINE + 1).split(/\r?\n/, 1)[0];
   const headed = stackFrame(firstLine) === undefined;
-  let bodyStart = 0;
-  if (headed && message !== undefined && message !== '') {
-    if (typeof message !== 'string') {
-      return header;
-    }
-    const at = stack.slice(0, 200 + message.length).indexOf(message);
-    if (at === -1) {
-      return header;
-    }
-    bodyStart = at + message.length;
+  const bodyStart = headed ? headerEnd(stack, name, message) : 0;
+  if (bodyStart === -1) {
+    return header;
   }
+  const lines = stack.slice(bodyStart, bodyStart + MAX_STACK).split(/\r?\n/);
   const frames: string[] = [];
-  for (const line of stack
-    .slice(bodyStart, bodyStart + MAX_STACK)
-    .split(/\r?\n/)) {
-    if (CAUSE_HEADER.test(line)) {
-      break;
-    }
+  for (const line of headed ? lines.slice(1) : lines) {
     const frame = stackFrame(line);
     if (frame === undefined) {
-      if (frames.length) {
-        break;
-      }
-      continue;
+      break;
     }
     frames.push(frame);
     if (frames.length >= MAX_FRAMES) {
@@ -586,6 +592,7 @@ function cleanRecord(
     if (typeof stack === 'string' && stack) {
       record.stack = stackFrames(
         stack,
+        name,
         message,
         `${record.name}: ${record.message}`
       );

@@ -336,6 +336,61 @@ describe('caller context: only allow-listed keys and shapes pass', () => {
   });
 });
 
+describe('boxed primitives are not strings', () => {
+  it('drops boxed strings, numbers and booleans from every caller slot', () => {
+    const boxed = new String('/kids?token=Kq7Lm');
+    logger.error(
+      new String('Failed to fetch kids') as never,
+      new String('Kq7Lm'),
+      {
+        context: {
+          route: boxed,
+          status: new Number(500),
+          code: new String('ERR_NETWORK'),
+          attempt: new Boolean(true),
+        } as never,
+        tags: { route: boxed } as never,
+      }
+    );
+    logger.warn('Failed to fetch kids', { route: boxed } as never);
+    const [message, hint] = sentry.captureMessage.mock.calls[0] as [
+      string,
+      Hint,
+    ];
+    expect(message).toBe('[unlisted message]');
+    expect(hint.extra).toEqual({
+      route: '[REDACTED]',
+      status: '[REDACTED]',
+      code: '[REDACTED]',
+      attempt: '[REDACTED]',
+      logMessage: '[unlisted message]',
+      details: {},
+    });
+    expect(hint.tags).toEqual({ route: '[REDACTED]' });
+    expect(fieldsMatching(sinks(), 'Kq7Lm')).toEqual([]);
+  });
+
+  it('ignores boxed name, message, stack and code on a thrown error', () => {
+    const err = new Error('x');
+    for (const [key, value] of [
+      ['name', new String('FirebaseError')],
+      ['message', new String('Kq7Lm')],
+      ['stack', new String('Error: Kq7Lm\n    at a (/app/x.ts:1:1)')],
+      ['code', new String('ERR_NETWORK')],
+    ] as const) {
+      Object.defineProperty(err, key, { value });
+    }
+    logger.error('Failed to fetch kids', err);
+    expect(sentry.captureException).toHaveBeenCalledOnce();
+    expect(exception().name).toBe('Error');
+    expect(exception().message).toBe('[unreadable]');
+    expect(exception()).not.toHaveProperty('stack');
+    expect(exception()).not.toHaveProperty('code');
+    expect(isExpectedFailure(err)).toBe(false);
+    expect(fieldsMatching(sinks(), 'Kq7Lm')).toEqual([]);
+  });
+});
+
 describe('route values are parsed as URLs', () => {
   const routeOf = (route: string) => {
     sentry.addBreadcrumb.mockClear();
@@ -733,7 +788,7 @@ describe('stack frames', () => {
     ).toBe(
       [
         'Error: [omitted]',
-        `    at loadKids (${APP}/_next/static/chunks/page.js:10:5)`,
+        `    at ${APP}/_next/static/chunks/page.js:10:5`,
       ].join('\n')
     );
     expect(fieldsMatching(sinks(), 'Kq7Lm')).toEqual([]);
@@ -751,11 +806,11 @@ describe('stack frames', () => {
     ).toBe(
       [
         'Error: [omitted]',
-        `    at c (${APP}/story/:id:5:6)`,
-        `    at d (${APP}/_next/static/chunks/main.js:7:8)`,
-        `    at e (${APP}/stories/:id/:id:9:1)`,
-        `    at f (${APP}/firebase-messaging-sw.js:3:4)`,
-        `load@${APP}/auth/kids/:id:1:2`,
+        `    at ${APP}/story/:id:5:6`,
+        `    at ${APP}/_next/static/chunks/main.js:7:8`,
+        `    at ${APP}/stories/:id/:id:9:1`,
+        `    at ${APP}/firebase-messaging-sw.js:3:4`,
+        `@${APP}/auth/kids/:id:1:2`,
       ].join('\n')
     );
   });
@@ -773,11 +828,11 @@ describe('stack frames', () => {
     ).toBe(
       [
         'Error: [omitted]',
-        '    at a (x.ts:1:2)',
-        '    at b (y.ts:3:4)',
-        '    at c (z.ts:5:6)',
-        '    at async run (w.ts:3:9)',
-        '    at JSON.parse (<anonymous>)',
+        '    at x.ts:1:2',
+        '    at y.ts:3:4',
+        '    at z.ts:5:6',
+        '    at async w.ts:3:9',
+        '    at <anonymous>',
       ].join('\n')
     );
     expect(fieldsMatching(sinks(), /kq7lm|Kq7Lm/)).toEqual([]);
@@ -792,8 +847,8 @@ describe('stack frames', () => {
     ).toBe(
       [
         'Error: [omitted]',
-        '    at a (/:id/:id/:id:1:2)',
-        `    at b (${APP}/:id/:id/:id/:id:3:4)`,
+        '    at /:id/:id/:id:1:2',
+        `    at ${APP}/:id/:id/:id/:id:3:4`,
       ].join('\n')
     );
   });
@@ -805,9 +860,7 @@ describe('stack frames', () => {
         '    at b (/app/lib/y.ts:2:2)',
       ])
     ).toBe(
-      ['Error: [omitted]', '    at a ([file]:1:1)', '    at b (y.ts:2:2)'].join(
-        '\n'
-      )
+      ['Error: [omitted]', '    at [file]:1:1', '    at y.ts:2:2'].join('\n')
     );
   });
 
@@ -824,10 +877,10 @@ describe('stack frames', () => {
     ).toBe(
       [
         'Error: [omitted]',
-        '    at a (x.ts:1:1)',
+        '    at x.ts:1:1',
         '    at async Promise.all (index 0)',
         '    at async Promise.allSettled (index 12)',
-        '    at async b (y.ts:2:2)',
+        '    at async y.ts:2:2',
       ].join('\n')
     );
   });
@@ -855,9 +908,7 @@ describe('stack frames', () => {
         'x\n    at Kq7Lm (a.js:1:1)'
       )
     ).toBe(
-      ['Error: [omitted]', `    at real (${APP}/_next/static/a.js:1:1)`].join(
-        '\n'
-      )
+      ['Error: [omitted]', `    at ${APP}/_next/static/a.js:1:1`].join('\n')
     );
   });
 
@@ -865,7 +916,7 @@ describe('stack frames', () => {
     const err = new Error('app.js');
     err.stack = `load@${APP}/_next/static/chunks/app.js:10:5`;
     logger.error('Failed to fetch kids', err);
-    expect(exception().stack).toBe(err.stack);
+    expect(exception().stack).toBe(`@${APP}/_next/static/chunks/app.js:10:5`);
   });
 
   it('drops the parser excerpt from an axios-wrapped SyntaxError', () => {
@@ -882,7 +933,9 @@ describe('stack frames', () => {
     expect(wrapped.stack).toContain('Caused by: SyntaxError');
     logger.error('Failed to fetch kids', wrapped);
     expect(exception().stack).not.toContain('Caused by');
-    expect((exception().cause as Error).stack).toContain('JSON.parse');
+    expect((exception().cause as Error).stack).toMatch(
+      /^SyntaxError: \[omitted\]\n {4}at <anonymous>\n {4}at logger\.test\.ts:/
+    );
     expect(fieldsMatching(sinks(), 'Ada')).toEqual([]);
   });
 });
@@ -891,37 +944,28 @@ describe('property: the V8 stack grammar', () => {
   const asset = (name: string, at: string) =>
     `${APP}/_next/static/chunks/${name}.js:${at}`;
   const FRAMES: [string, string][] = [
-    [
-      `    at load (${asset('a', '1:2')})`,
-      `    at load (${asset('a', '1:2')})`,
-    ],
+    [`    at load (${asset('a', '1:2')})`, `    at ${asset('a', '1:2')}`],
     [
       `    at Object.load [as get] (${asset('a', '3:4')})`,
-      `    at Object.load (${asset('a', '3:4')})`,
+      `    at ${asset('a', '3:4')}`,
     ],
     [
       `    at async run (${asset('b', '5:6')})`,
-      `    at async run (${asset('b', '5:6')})`,
+      `    at async ${asset('b', '5:6')}`,
     ],
-    [
-      `    at new Story (${asset('c', '7:8')})`,
-      `    at new Story (${asset('c', '7:8')})`,
-    ],
-    [
-      '    at Foo.<anonymous> (/app/lib/x.ts:9:1)',
-      '    at Foo.<anonymous> (x.ts:9:1)',
-    ],
+    [`    at new Story (${asset('c', '7:8')})`, `    at ${asset('c', '7:8')}`],
+    ['    at Foo.<anonymous> (/app/lib/x.ts:9:1)', '    at x.ts:9:1'],
     [`    at ${asset('d', '2:3')}`, `    at ${asset('d', '2:3')}`],
     [`    at async ${asset('e', '4:5')}`, `    at async ${asset('e', '4:5')}`],
-    ['    at JSON.parse (<anonymous>)', '    at JSON.parse (<anonymous>)'],
-    ['    at Array.map (native)', '    at Array.map (native)'],
+    ['    at JSON.parse (<anonymous>)', '    at <anonymous>'],
+    ['    at Array.map (native)', '    at native'],
     [
       '    at async Promise.all (index 3)',
       '    at async Promise.all (index 3)',
     ],
     [
       `    at eval (eval at load (${asset('a', '1:2')}), <anonymous>:3:4)`,
-      `    at eval (${asset('a', '1:2')})`,
+      `    at ${asset('a', '1:2')}`,
     ],
     ['    at <anonymous>', '    at <anonymous>'],
   ];
@@ -963,6 +1007,53 @@ describe('property: the V8 stack grammar', () => {
       }
     }
     expect(fieldsMatching(sinks(), 'Kq7Lm')).toEqual([]);
+  });
+
+  it('drops function names from V8 and Gecko frames', () => {
+    expect(
+      report(
+        'boom',
+        [
+          'Error: boom',
+          `    at Kq7Lm.secret [as Kq7Lm] (${asset('a', '1:2')})`,
+          `    at async Kq7Lm (${asset('b', '3:4')})`,
+          `    at new Kq7Lm (${asset('c', '5:6')})`,
+        ].join('\n')
+      )
+    ).toBe(
+      [
+        'Error: [omitted]',
+        `    at ${asset('a', '1:2')}`,
+        `    at async ${asset('b', '3:4')}`,
+        `    at ${asset('c', '5:6')}`,
+      ].join('\n')
+    );
+    const err = new Error('x');
+    err.stack = `Kq7Lm@${asset('a', '1:2')}`;
+    logger.error('Failed to fetch kids', err);
+    expect(exception(1).stack).toBe(`@${asset('a', '1:2')}`);
+    expect(fieldsMatching(sinks(), 'Kq7Lm')).toEqual([]);
+  });
+
+  it.each([
+    [
+      'in a later frame',
+      'Error: old\n    at a (/app/x.ts:1:1)\n    at b (/app/boom.ts:1:1)',
+    ],
+    [
+      'as a prefix of a longer header',
+      'Error: boomer\n    at a (/app/x.ts:1:1)',
+    ],
+    ['under another name', 'TypeError: boom\n    at a (/app/x.ts:1:1)'],
+  ])('keeps only the header when the message appears %s', (_name, stack) => {
+    expect(report('boom', stack)).toBe('Error: [omitted]');
+  });
+
+  it('keeps frames when the header is the error name and message', () => {
+    const err = Object.assign(new Error('boom'), { name: 'FirebaseError' });
+    err.stack = 'FirebaseError: boom\n    at a (/app/x.ts:1:1)';
+    logger.error('Failed to fetch kids', err);
+    expect(exception().stack).toBe('FirebaseError: [omitted]\n    at x.ts:1:1');
   });
 
   it('keeps only the header when the message is not in the stack', () => {

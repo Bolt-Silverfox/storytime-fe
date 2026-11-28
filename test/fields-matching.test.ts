@@ -10,6 +10,17 @@ describe('fieldsMatching', () => {
     expect(fieldsMatching(['marker'], needle)).toEqual(['$.0']);
   });
 
+  it('matches boxed strings and numbers as whole values, without toString', () => {
+    const boxed = Object.assign(new String('marker'), {
+      toString: () => 'other',
+    });
+    expect(fieldsMatching({ value: boxed }, 'marker')).toContain('$.value');
+    expect(fieldsMatching({ value: new Number(987654) }, '987654')).toEqual([
+      '$.value',
+    ]);
+    expect(fieldsMatching({ value: 'marker' }, 'marker')).toEqual(['$.value']);
+  });
+
   it('does not mutate the caller regex, even a frozen one', () => {
     const frozen = Object.freeze(/marker/g);
     expect(fieldsMatching({ value: 'marker' }, frozen)).toEqual(['$.value']);

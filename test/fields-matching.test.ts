@@ -10,6 +10,15 @@ describe('fieldsMatching', () => {
     expect(fieldsMatching(['marker'], needle)).toEqual(['$.0']);
   });
 
+  it('does not mutate the caller regex, even a frozen one', () => {
+    const frozen = Object.freeze(/marker/g);
+    expect(fieldsMatching({ value: 'marker' }, frozen)).toEqual(['$.value']);
+    const needle = /marker/g;
+    needle.lastIndex = 3;
+    fieldsMatching({ value: 'marker' }, needle);
+    expect(needle.lastIndex).toBe(3);
+  });
+
   it('a sticky regex is tested from the start of each field', () => {
     expect(fieldsMatching({ marker: 'marker' }, /marker/y)).toEqual([
       '$.marker<key>',

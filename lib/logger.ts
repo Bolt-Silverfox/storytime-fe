@@ -356,6 +356,8 @@ const MAX_STACK = 64_000;
 const FRAME_LOCATION = /^(\S{1,800}?):(\d{1,7}):(\d{1,7})$/;
 const V8_FRAME =
   /^\s*at (?:((?:async |new )?[\w$.<>[\]]{1,120}) \((\S{1,820}|<anonymous>|native)\)|(\S{1,820}))$/;
+const COMBINATOR_FRAME =
+  /^\s*at (async )?Promise\.(all|allSettled|any) \(index (\d{1,7})\)$/;
 const GECKO_FRAME = /^([\w$.<>/[\]*]{0,120})@(\S{0,820})$/;
 const FILE_NAME = /^[\w.-]{1,100}$/;
 const BUILD_ASSET = /^\/_next\/static\/[\w./-]{1,300}$/;
@@ -402,6 +404,11 @@ function frameLocation(location: string): string | undefined {
 function stackFrame(line: string): string | undefined {
   if (line.length > MAX_FRAME_LINE) {
     return undefined;
+  }
+  const combinator = COMBINATOR_FRAME.exec(line);
+  if (combinator) {
+    const [, isAsync = '', method, index] = combinator;
+    return `    at ${isAsync}Promise.${method} (index ${index})`;
   }
   const v8 = V8_FRAME.exec(line);
   if (v8) {
@@ -607,9 +614,12 @@ function cleanMembers(
     return undefined;
   }
   const members = errors as unknown[];
-  const length = safeRead(() => members.length, 0);
+  const length = safeRead(() => members.length, undefined);
+  if (!(Number.isInteger(length) && (length as number) >= 0)) {
+    return UNREADABLE;
+  }
   const out: Thrown[] = [];
-  for (let i = 0; i < Math.min(length, MAX_RECORDS); i++) {
+  for (let i = 0; i < Math.min(length as number, MAX_RECORDS); i++) {
     out.push(
       cleanThrown(
         safeRead(() => members[i], undefined),
@@ -629,6 +639,7 @@ function toException(record: Record<string, unknown>, walk: Walk): Error {
         ? toException(v as Record<string, unknown>, walk)
         : v;
   const error = new Error(String(record.message));
+  delete error.stack;
   for (const [key, value] of Object.entries(record)) {
     Object.defineProperty(error, key, {
       value: key === 'cause' || key === 'errors' ? revive(value) : value,
@@ -842,7 +853,7 @@ function sendBreadcrumb(level: 'warning' | 'error', entry: Entry): void {
     category: 'log',
     level,
     message: entry.message,
-    data: entry.data.length ? { details: entry.data } : undefined,
+    ...(entry.data.length ? { data: { details: entry.data } } : {}),
   });
 }
 

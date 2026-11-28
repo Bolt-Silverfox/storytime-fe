@@ -566,6 +566,7 @@ describe('hostile errors never stop reporting', () => {
     expect(() => logger.error('Failed to fetch kids', err)).not.toThrow();
     expect(exception().message).toBe('[unreadable]');
     expect(exception().cause).toBe('[unreadable]');
+    expect(exception()).not.toHaveProperty('stack');
   });
 
   it('a throwing ownKeys trap or a revoked proxy still reports', () => {
@@ -602,6 +603,36 @@ describe('hostile errors never stop reporting', () => {
     expect(sentry.captureException).toHaveBeenCalledOnce();
     expect(exception().errors).toBe('[unreadable]');
   });
+
+  it('an error without a stack is reported without the logger stack', () => {
+    const err = new Error('e', { cause: new Error('inner') });
+    delete (err as { stack?: string }).stack;
+    delete (err.cause as Error as { stack?: string }).stack;
+    logger.error('Failed to fetch kids', err);
+    expect(exception()).not.toHaveProperty('stack');
+    expect(exception().cause as Error).not.toHaveProperty('stack');
+  });
+
+  it.each([
+    ['a symbol', Symbol('n')],
+    ['a negative number', -1],
+    ['a fraction', 1.5],
+    ['a string', '3'],
+  ])(
+    'an errors collection whose length is %s keeps the parent report',
+    (_n, length) => {
+      const members = new Proxy([new Error('a')], {
+        get: (target, key) =>
+          key === 'length' ? length : Reflect.get(target, key),
+      });
+      logger.error(
+        'Failed to fetch kids',
+        Object.assign(new Error('e'), { errors: members })
+      );
+      expect(sentry.captureException).toHaveBeenCalledOnce();
+      expect(exception().errors).toBe('[unreadable]');
+    }
+  );
 
   it('builds the errors array itself, ignoring overridden array methods', () => {
     const raw = { config: { headers: { Authorization: 'Bearer hdrsecret' } } };
@@ -749,6 +780,27 @@ describe('stack frames', () => {
       ['Error: [omitted]', '    at a ([file]:1:1)', '    at b (y.ts:2:2)'].join(
         '\n'
       )
+    );
+  });
+
+  it('keeps the frames after a Promise combinator index marker', () => {
+    expect(
+      stackOf([
+        '    at a (/app/lib/x.ts:1:1)',
+        '    at async Promise.all (index 0)',
+        '    at async Promise.allSettled (index 12)',
+        '    at async b (/app/lib/y.ts:2:2)',
+        '    at async Promise.all (index Kq7Lm)',
+        '    at c (/app/lib/z.ts:3:3)',
+      ])
+    ).toBe(
+      [
+        'Error: [omitted]',
+        '    at a (x.ts:1:1)',
+        '    at async Promise.all (index 0)',
+        '    at async Promise.allSettled (index 12)',
+        '    at async b (y.ts:2:2)',
+      ].join('\n')
     );
   });
 
@@ -1136,12 +1188,15 @@ describe('every sink payload is valid JSON', () => {
       new Error('e', { cause: new AggregateError([new Error('x')]) })
     );
     logger.warn('Failed to fetch kids', { status: 404 });
+    logger.warn('Failed to fetch kids');
+    logger.error('Failed to fetch kids', undefined, { tags: { status: 500 } });
     const payloads = [
+      ...sentry.captureMessage.mock.calls.map(([, hint]) => hint),
       ...sentry.captureException.mock.calls.map(([, hint]) => hint),
       ...sentry.addBreadcrumb.mock.calls.map(([crumb]) => crumb),
     ];
     for (const payload of payloads) {
-      expect(JSON.parse(JSON.stringify(payload))).toEqual(payload);
+      expect(JSON.parse(JSON.stringify(payload))).toStrictEqual(payload);
     }
     const copy = exception(1);
     const record = { ...copy, message: copy.message, stack: copy.stack };

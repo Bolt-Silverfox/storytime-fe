@@ -16,7 +16,11 @@ const readOwn = (node: object, key: PropertyKey): unknown => {
   }
 };
 
-export function fieldsMatching(value: unknown, needle: Needle): string[] {
+export function fieldsMatching(value: unknown, callerNeedle: Needle): string[] {
+  const needle =
+    typeof callerNeedle === 'string'
+      ? callerNeedle
+      : new RegExp(callerNeedle.source, callerNeedle.flags);
   if (matches('', needle)) {
     throw new Error('fieldsMatching: the needle matches every string');
   }

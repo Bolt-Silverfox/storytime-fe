@@ -2,7 +2,7 @@
 
 import Image from 'next/image';
 import { useEffect, useState } from 'react';
-import { isExpectedFailure, logger } from '@/lib/logger';
+import { logger } from '@/lib/logger';
 import { getDailyChallengesService } from '@/lib/services';
 import arrowRight from '@/public/arrow-right.svg';
 import slice1 from '@/public/slice-1.svg';
@@ -41,7 +41,7 @@ const DailyChallenge = () => {
         setChallenges(challengesData);
       } catch (error) {
         logger.error('Failed to fetch daily challenges', error, {
-          expected: isExpectedFailure(error),
+          expected: 'auto',
         });
         setError('Failed to load daily challenges');
       } finally {

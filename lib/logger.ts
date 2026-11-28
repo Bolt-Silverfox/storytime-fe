@@ -50,8 +50,8 @@ export interface LogContext {
 }
 
 export interface LogOptions {
-  /** Expected, recoverable failure: logged at warn (breadcrumb), not error. */
-  expected?: boolean;
+  /** Expected, recoverable failure: logged at warn (breadcrumb), not error. 'auto' applies isExpectedFailure to the values the report uses. */
+  expected?: boolean | 'auto';
   tags?: LogContext;
   context?: LogContext;
 }
@@ -361,7 +361,11 @@ const V8_EVAL = /^eval at [\w$.<>[\]]{1,120} \((\S{1,820})\), \S{1,820}$/;
 const COMBINATOR_FRAME =
   /^\s*at (async )?Promise\.(all|allSettled|any) \(index (\d{1,7})\)$/;
 const GECKO_FRAME = /^([\w$.<>/[\]*]{0,120})@(\S{0,820})$/;
+const NATIVE_FRAME = /^(?:[\w$.<>/[\]*]{0,120}(@))?\[native code\]$/;
 const FILE_NAME = /^[\w.-]{1,100}$/;
+const BUILD_PATH =
+  /^(?:webpack-internal:\/\/\/|(?:file:\/\/)?(?:[A-Za-z]:)?[^?#]*[\\/]\.next[\\/])/;
+const EXTERNAL = '[external]';
 const BUILD_ASSET = /^\/_next\/static\/[\w./-]{1,300}$/;
 const PUBLIC_SCRIPTS = new Set(['/firebase-messaging-sw.js']);
 
@@ -377,7 +381,7 @@ function webLocation(file: string): string | undefined {
     return undefined;
   }
   if (!isAppOrigin(url.origin)) {
-    return normalisePath(url.pathname);
+    return EXTERNAL;
   }
   const path =
     BUILD_ASSET.test(url.pathname) || PUBLIC_SCRIPTS.has(url.pathname)
@@ -400,12 +404,17 @@ function frameLocation(location: string): string | undefined {
     return web && `${web}:${line}:${column}`;
   }
   const name = file.split(/[?#]/)[0].split(/[\\/]/).at(-1) ?? '';
-  return `${FILE_NAME.test(name) ? name : '[file]'}:${line}:${column}`;
+  const trusted = BUILD_PATH.test(file) && FILE_NAME.test(name);
+  return `${trusted ? name : EXTERNAL}:${line}:${column}`;
 }
 
 function stackFrame(line: string): string | undefined {
   if (line.length > MAX_FRAME_LINE) {
     return undefined;
+  }
+  const native = NATIVE_FRAME.exec(line);
+  if (native) {
+    return `${native[1] ?? ''}[native code]`;
   }
   const combinator = COMBINATOR_FRAME.exec(line);
   if (combinator) {
@@ -491,33 +500,55 @@ function isAxiosLike(value: object): boolean {
   );
 }
 
-function httpStatus(source: object): number | undefined {
-  const nested = safeRead(
-    () => (source as { response?: { status?: unknown } }).response?.status,
-    undefined
-  );
-  if (isHttpStatus(nested)) {
-    return nested;
-  }
-  const top = safeRead(
-    () => (source as { status?: unknown }).status,
-    undefined
-  );
-  return isHttpStatus(top) ? top : undefined;
+interface Snapshot {
+  name: unknown;
+  message: unknown;
+  code: unknown;
+  status?: number;
+  numbers: Partial<Record<(typeof NUMERIC_KEYS)[number], number>>;
 }
 
-function httpFields(source: Record<string, unknown>): HttpFields {
+function readSnapshot(value: object): Readonly<Snapshot> {
+  const source = value as Record<string, unknown>;
+  const numbers: Snapshot['numbers'] = {};
+  for (const key of NUMERIC_KEYS) {
+    const prop = safeRead(() => source[key], undefined);
+    if (typeof prop === 'number' && Number.isFinite(prop)) {
+      numbers[key] = prop;
+    }
+  }
+  const response = safeRead(() => source.response, undefined);
+  const nested =
+    response && typeof response === 'object'
+      ? safeRead(() => (response as { status?: unknown }).status, undefined)
+      : undefined;
+  const status = isHttpStatus(nested)
+    ? nested
+    : isHttpStatus(numbers.status)
+      ? numbers.status
+      : undefined;
+  return Object.freeze({
+    name: safeRead(() => source.name, undefined),
+    message: safeRead(() => source.message, THREW),
+    code: safeRead(() => source.code, undefined),
+    status,
+    numbers,
+  });
+}
+
+function httpFields(
+  source: Record<string, unknown>,
+  snapshot: Readonly<Snapshot>
+): HttpFields {
   const requestConfig = safeRead(() => source.config, undefined) as
     | { url?: unknown; method?: unknown }
     | undefined;
   const fields: HttpFields = {};
-  const code = safeRead(() => source.code, undefined);
-  if (isKnownCode(code)) {
-    fields.code = code;
+  if (isKnownCode(snapshot.code)) {
+    fields.code = snapshot.code;
   }
-  const status = httpStatus(source);
-  if (status !== undefined) {
-    fields.status = status;
+  if (snapshot.status !== undefined) {
+    fields.status = snapshot.status;
   }
   const method = CONTEXT_RULES.method(
     safeRead(() => requestConfig?.method, undefined)
@@ -540,6 +571,7 @@ interface Walk {
   active: WeakSet<object>;
   errors: WeakSet<object>;
   http: WeakMap<object, HttpFields>;
+  snapshots: WeakMap<object, Readonly<Snapshot>>;
 }
 
 type Thrown = string | Record<string, unknown> | unknown[];
@@ -575,13 +607,13 @@ function cleanRecord(
   const isError = safeRead(() => value instanceof Error, false);
   const isHttp = isAxiosLike(value);
   const record: Record<string, unknown> = {};
-  const name = safeRead(() => source.name, undefined);
+  const snapshot = readSnapshot(value);
+  const { name, message, code } = snapshot;
   if (typeof name === 'string' && ERROR_NAMES.has(name)) {
     record.name = name;
   } else if (isError || isHttp) {
     record.name = isError ? 'Error' : 'AxiosError';
   }
-  const message = safeRead(() => source.message, THREW);
   if (typeof message === 'string') {
     record.message = libraryMessage(message);
   } else if (isError || message === THREW) {
@@ -598,19 +630,13 @@ function cleanRecord(
       );
     }
   }
-  const code = safeRead(() => source.code, undefined);
   if (
     (typeof code === 'number' && Number.isFinite(code)) ||
     isKnownCode(code)
   ) {
     record.code = code;
   }
-  for (const key of NUMERIC_KEYS) {
-    const prop = safeRead(() => source[key], undefined);
-    if (typeof prop === 'number' && Number.isFinite(prop)) {
-      record[key] = prop;
-    }
-  }
+  Object.assign(record, snapshot.numbers);
   const cause = safeRead(() => source.cause, THREW);
   if (cause === THREW) {
     record.cause = UNREADABLE;
@@ -622,13 +648,14 @@ function cleanRecord(
     record.errors = errors;
   }
   if (isHttp) {
-    const fields = httpFields(source);
+    const fields = httpFields(source, snapshot);
     Object.assign(record, fields);
     walk.http.set(record, fields);
   }
   if (isError) {
     walk.errors.add(record);
   }
+  walk.snapshots.set(record, snapshot);
   return record;
 }
 
@@ -699,6 +726,7 @@ interface ErrorEntry extends Entry {
   context: Record<string, string | number>;
   tags: Record<string, string>;
   http?: HttpSummary;
+  expected: boolean;
 }
 
 function contextEntry(message: unknown, context: unknown): Entry {
@@ -722,6 +750,7 @@ function errorEntry(
     active: new WeakSet(),
     errors: new WeakSet(),
     http: new WeakMap(),
+    snapshots: new WeakMap(),
   };
   const cleaned = error === undefined ? undefined : cleanThrown(error, 0, walk);
   const record =
@@ -739,7 +768,13 @@ function errorEntry(
         )
       : undefined;
   const fields = record && walk.http.get(record);
+  const expected = read('expected');
+  const snapshot = record && walk.snapshots.get(record);
   return {
+    expected:
+      expected === 'auto'
+        ? !!snapshot && safeRead(() => classifySnapshot(snapshot), false)
+        : expected === true,
     message: safeMessage,
     data: [
       ...(cleaned === undefined ? [] : [cleaned]),
@@ -773,7 +808,13 @@ export function isExpectedFailure(
   error: unknown,
   options: { statuses?: number[] } = {}
 ): boolean {
-  return safeRead(() => classifyFailure(error, options.statuses), false);
+  return safeRead(
+    () =>
+      !!error &&
+      typeof error === 'object' &&
+      classifySnapshot(readSnapshot(error), options.statuses),
+    false
+  );
 }
 
 const OFFLINE_CODES = new Set(['ECONNABORTED', 'ETIMEDOUT']);
@@ -783,21 +824,18 @@ const FETCH_FAILURE =
 const isFetchFailureMessage = (message: unknown) =>
   typeof message === 'string' && FETCH_FAILURE.test(message);
 
-function classifyFailure(error: unknown, statuses?: number[]): boolean {
-  if (!error || typeof error !== 'object') {
-    return false;
-  }
-  const name = safeRead(() => (error as { name?: unknown }).name, undefined);
-  const code = safeRead(() => (error as { code?: unknown }).code, undefined);
+function classifySnapshot(
+  { name, code, status, message }: Readonly<Snapshot>,
+  statuses?: number[]
+): boolean {
   if (name === 'AbortError' || name === 'CanceledError') {
     return true;
   }
   if (code === 'ERR_CANCELED' || code === 'ERR_NETWORK') {
     return true;
   }
-  const status = httpStatus(error);
   if (
-    typeof status === 'number' &&
+    status !== undefined &&
     (status === 401 || status === 429 || !!statuses?.includes(status))
   ) {
     return true;
@@ -807,10 +845,7 @@ function classifyFailure(error: unknown, statuses?: number[]): boolean {
   }
   return (
     (typeof code === 'string' && OFFLINE_CODES.has(code)) ||
-    (name === 'TypeError' &&
-      isFetchFailureMessage(
-        safeRead(() => (error as { message?: unknown }).message, undefined)
-      ))
+    (name === 'TypeError' && isFetchFailureMessage(message))
   );
 }
 
@@ -1048,7 +1083,7 @@ export const logger: Logger = {
   error: (message, error, options = {}) =>
     safely(() => {
       const entry = errorEntry(message, error, options);
-      if (safeRead(() => options.expected, false)) {
+      if (entry.expected) {
         emitWarn(entry);
         safely(() => maybeReportExpectedOutage(entry));
         return;

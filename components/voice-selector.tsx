@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { isExpectedFailure, logger } from '@/lib/logger';
+import { logger } from '@/lib/logger';
 import {
   getAvailableVoicesService,
   getPreferredVoiceService,
@@ -88,7 +88,7 @@ const VoiceSelector = ({
         }
       } catch (err) {
         logger.error('Failed to fetch voices', err, {
-          expected: isExpectedFailure(err),
+          expected: 'auto',
         });
         setVoices([]);
       } finally {
@@ -122,7 +122,7 @@ const VoiceSelector = ({
     previewAudioRef.current = audio;
     audio.play().catch((playError) => {
       logger.error('Error playing audio', playError, {
-        expected: isExpectedFailure(playError),
+        expected: 'auto',
       });
     });
   };

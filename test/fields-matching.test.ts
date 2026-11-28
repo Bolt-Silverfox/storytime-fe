@@ -21,6 +21,21 @@ describe('fieldsMatching', () => {
     expect(fieldsMatching({ value: 'marker' }, 'marker')).toEqual(['$.value']);
   });
 
+  it('scans the own properties of a boxed value', () => {
+    expect(
+      fieldsMatching(
+        { value: Object.assign(new String('ok'), { detail: 'marker' }) },
+        'marker'
+      )
+    ).toEqual(['$.value.detail']);
+    expect(
+      fieldsMatching(
+        { value: Object.assign(new Number(1), { detail: 'marker' }) },
+        'marker'
+      )
+    ).toEqual(['$.value.detail']);
+  });
+
   it('does not mutate the caller regex, even a frozen one', () => {
     const frozen = Object.freeze(/marker/g);
     expect(fieldsMatching({ value: 'marker' }, frozen)).toEqual(['$.value']);

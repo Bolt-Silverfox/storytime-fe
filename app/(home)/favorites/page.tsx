@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import BackButton from '@/components/back-button';
 import Header from '@/components/header';
 import StoryStatusBadge from '@/components/story-status-badge';
-import { isExpectedFailure, logger } from '@/lib/logger';
+import { logger } from '@/lib/logger';
 import {
   type FavoriteStory,
   isUserLoggedIn,
@@ -42,7 +42,7 @@ const FavoritesPage = () => {
       setFavorites((prev) => prev.filter((f) => f.storyId !== storyId));
     } catch (error) {
       logger.error('Failed to remove favorite', error, {
-        expected: isExpectedFailure(error),
+        expected: 'auto',
       });
     } finally {
       setRemoving(null);

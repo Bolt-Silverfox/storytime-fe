@@ -61,10 +61,15 @@ export function fieldsMatching(value: unknown, callerNeedle: Needle): string[] {
     }
     seen.add(node);
     const primitive = unbox(node);
-    if (primitive !== undefined) {
-      visit(primitive, path);
-      return;
-    }
+    visit(primitive, path);
+    const characters =
+      typeof primitive === 'string'
+        ? (key: PropertyKey) =>
+            key === 'length' ||
+            (typeof key === 'string' &&
+              /^\d+$/.test(key) &&
+              Number(key) < primitive.length)
+        : () => false;
     const errorFields =
       node instanceof Error ? ['name', 'message', 'stack'] : [];
     for (const key of errorFields) {
@@ -84,7 +89,7 @@ export function fieldsMatching(value: unknown, callerNeedle: Needle): string[] {
       }
     }
     for (const key of Reflect.ownKeys(node)) {
-      if (errorFields.includes(key as string)) {
+      if (errorFields.includes(key as string) || characters(key)) {
         continue;
       }
       const label = `${path}.${String(key)}`;

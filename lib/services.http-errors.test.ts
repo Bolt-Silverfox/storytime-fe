@@ -95,7 +95,7 @@ describe.each(services)('%s errors', (_name, call, url, path) => {
     get.mockRejectedValueOnce(httpError(url, 401));
     const err = await caught(call);
     logger.error('Failed to fetch kids', err, {
-      expected: isExpectedFailure(err),
+      expected: 'auto',
     });
     expect(sentry.captureMessage).toHaveBeenCalledOnce();
     const [message, hint] = sentry.captureMessage.mock.calls[0] as [
@@ -127,7 +127,7 @@ describe.each(services)('%s errors', (_name, call, url, path) => {
     expect(err.status).toBeNull();
     expect(isExpectedFailure(err)).toBe(true);
     logger.error('Failed to fetch kids', err, {
-      expected: isExpectedFailure(err),
+      expected: 'auto',
     });
     expect(sentry.captureException).not.toHaveBeenCalled();
     expect(sentry.captureMessage.mock.calls[0]?.[0]).toBe(
@@ -158,7 +158,7 @@ describe.each(services)('%s errors', (_name, call, url, path) => {
       try {
         expect(isExpectedFailure(caught_)).toBe(true);
         logger.error('Failed to fetch kids', caught_, {
-          expected: isExpectedFailure(caught_),
+          expected: 'auto',
         });
         expect(sentry.addBreadcrumb).toHaveBeenCalledOnce();
         expect(sentry.addBreadcrumb).toHaveBeenCalledWith(

@@ -19,7 +19,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { countries } from '@/data/countries';
-import { isExpectedFailure, logger } from '@/lib/logger';
+import { logger } from '@/lib/logger';
 import {
   clearUserFromStorage,
   deleteAccountService,
@@ -104,7 +104,7 @@ const PersonalSettingsPage = () => {
       setKids(mappedKids);
     } catch (error) {
       logger.error('Failed to fetch kids', error, {
-        expected: isExpectedFailure(error),
+        expected: 'auto',
       });
       setKids([]);
     } finally {

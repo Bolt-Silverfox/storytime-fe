@@ -7,7 +7,7 @@ import BackButton from '@/components/back-button';
 import Header from '@/components/header';
 import { Button } from '@/components/ui/button';
 import VoiceCard from '@/components/voice-card';
-import { isExpectedFailure, logger } from '@/lib/logger';
+import { logger } from '@/lib/logger';
 import {
   getAvailableVoicesService,
   getPreferredVoiceService,
@@ -61,7 +61,7 @@ const AiVoicePage = () => {
         }
       } catch (error) {
         logger.error('Failed to load voices', error, {
-          expected: isExpectedFailure(error),
+          expected: 'auto',
         });
       } finally {
         if (active) {
@@ -101,7 +101,7 @@ const AiVoicePage = () => {
     audioRef.current = audio;
     audio.play().catch((error) => {
       logger.error('Failed to play voice preview', error, {
-        expected: isExpectedFailure(error),
+        expected: 'auto',
       });
     });
   };

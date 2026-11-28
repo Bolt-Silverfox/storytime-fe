@@ -815,30 +815,35 @@ describe('stack frames', () => {
     );
   });
 
-  it('keeps only the file name of a non-web location', () => {
+  it('keeps the file name of a build location and marks any other location', () => {
     expect(
       stackOf([
-        '    at a (file:///Users/kq7lm/app/lib/x.ts:1:2)',
-        '    at b (/home/kq7lm/app/lib/y.ts:3:4)',
-        '    at c (C:\\Users\\Kq7Lm\\app\\lib\\z.ts:5:6)',
+        '    at a (file:///Users/kq7lm/app/.next/server/x.js:1:2)',
+        '    at b (/home/kq7lm/exports/Ada-Lovelace.js:3:4)',
+        '    at c (C:\\Users\\Kq7Lm\\app\\.next\\server\\z.js:5:6)',
         '    at async run (webpack-internal:///(app-pages-browser)/./lib/w.ts:3:9)',
+        '    at e (node:internal/Kq7Lm:7:8)',
+        '    at f (/tmp/.nextKq7Lm/v.js:9:9)',
         '    at JSON.parse (<anonymous>)',
         '    at d (/srv/kq7lm/a b.ts:1:1)',
       ])
     ).toBe(
       [
         'Error: [omitted]',
-        '    at x.ts:1:2',
-        '    at y.ts:3:4',
-        '    at z.ts:5:6',
+        '    at x.js:1:2',
+        '    at [external]:3:4',
+        '    at z.js:5:6',
         '    at async w.ts:3:9',
+        '    at [external]:7:8',
+        '    at [external]:9:9',
         '    at <anonymous>',
       ].join('\n')
     );
+    expect(fieldsMatching(sinks(), 'Lovelace')).toEqual([]);
     expect(fieldsMatching(sinks(), /kq7lm|Kq7Lm/)).toEqual([]);
   });
 
-  it('drops the origin and normalises the path of a frame on another host', () => {
+  it('marks a frame on another host as external', () => {
     expect(
       stackOf([
         '    at a (https://evil.example/_next/static/Kq7Lm.js:1:2)',
@@ -847,7 +852,7 @@ describe('stack frames', () => {
     ).toBe(
       [
         'Error: [omitted]',
-        '    at /:id/:id/:id:1:2',
+        '    at [external]:1:2',
         `    at ${APP}/:id/:id/:id/:id:3:4`,
       ].join('\n')
     );
@@ -856,23 +861,25 @@ describe('stack frames', () => {
   it('marks an unsupported file name and keeps the frames after it', () => {
     expect(
       stackOf([
-        '    at a (/app/stories/[id].js:1:1)',
-        '    at b (/app/lib/y.ts:2:2)',
+        '    at a (/app/.next/server/[id].js:1:1)',
+        '    at b (/app/.next/server/y.js:2:2)',
       ])
     ).toBe(
-      ['Error: [omitted]', '    at [file]:1:1', '    at y.ts:2:2'].join('\n')
+      ['Error: [omitted]', '    at [external]:1:1', '    at y.js:2:2'].join(
+        '\n'
+      )
     );
   });
 
   it('keeps the frames after a Promise combinator index marker', () => {
     expect(
       stackOf([
-        '    at a (/app/lib/x.ts:1:1)',
+        '    at a (/app/.next/server/x.ts:1:1)',
         '    at async Promise.all (index 0)',
         '    at async Promise.allSettled (index 12)',
-        '    at async b (/app/lib/y.ts:2:2)',
+        '    at async b (/app/.next/server/y.ts:2:2)',
         '    at async Promise.all (index Kq7Lm)',
-        '    at c (/app/lib/z.ts:3:3)',
+        '    at c (/app/.next/server/z.ts:3:3)',
       ])
     ).toBe(
       [
@@ -934,7 +941,7 @@ describe('stack frames', () => {
     logger.error('Failed to fetch kids', wrapped);
     expect(exception().stack).not.toContain('Caused by');
     expect((exception().cause as Error).stack).toMatch(
-      /^SyntaxError: \[omitted\]\n {4}at <anonymous>\n {4}at logger\.test\.ts:/
+      /^SyntaxError: \[omitted\]\n {4}at <anonymous>\n {4}at \[external\]:\d+:\d+\n/
     );
     expect(fieldsMatching(sinks(), 'Ada')).toEqual([]);
   });
@@ -954,7 +961,7 @@ describe('property: the V8 stack grammar', () => {
       `    at async ${asset('b', '5:6')}`,
     ],
     [`    at new Story (${asset('c', '7:8')})`, `    at ${asset('c', '7:8')}`],
-    ['    at Foo.<anonymous> (/app/lib/x.ts:9:1)', '    at x.ts:9:1'],
+    ['    at Foo.<anonymous> (/app/.next/server/x.ts:9:1)', '    at x.ts:9:1'],
     [`    at ${asset('d', '2:3')}`, `    at ${asset('d', '2:3')}`],
     [`    at async ${asset('e', '4:5')}`, `    at async ${asset('e', '4:5')}`],
     ['    at JSON.parse (<anonymous>)', '    at <anonymous>'],
@@ -1009,6 +1016,28 @@ describe('property: the V8 stack grammar', () => {
     expect(fieldsMatching(sinks(), 'Kq7Lm')).toEqual([]);
   });
 
+  it('keeps the frames after a JavaScriptCore native frame', () => {
+    const err = new Error('x');
+    err.stack = [
+      'Kq7Lm@[native code]',
+      `load@${asset('a', '1:2')}`,
+      '[native code]',
+      `@${asset('b', '3:4')}`,
+      'Caused by: Kq7Lm',
+      `@${asset('c', '5:6')}`,
+    ].join('\n');
+    logger.error('Failed to fetch kids', err);
+    expect(exception().stack).toBe(
+      [
+        '@[native code]',
+        `@${asset('a', '1:2')}`,
+        '[native code]',
+        `@${asset('b', '3:4')}`,
+      ].join('\n')
+    );
+    expect(fieldsMatching(sinks(), 'Kq7Lm')).toEqual([]);
+  });
+
   it('drops function names from V8 and Gecko frames', () => {
     expect(
       report(
@@ -1051,7 +1080,7 @@ describe('property: the V8 stack grammar', () => {
 
   it('keeps frames when the header is the error name and message', () => {
     const err = Object.assign(new Error('boom'), { name: 'FirebaseError' });
-    err.stack = 'FirebaseError: boom\n    at a (/app/x.ts:1:1)';
+    err.stack = 'FirebaseError: boom\n    at a (/app/.next/x.ts:1:1)';
     logger.error('Failed to fetch kids', err);
     expect(exception().stack).toBe('FirebaseError: [omitted]\n    at x.ts:1:1');
   });
@@ -1187,6 +1216,94 @@ describe('axios errors reach Sentry with context', () => {
 });
 
 describe('expected failures', () => {
+  const flipping = (first: number, then: number) => {
+    let reads = 0;
+    return {
+      isAxiosError: true,
+      name: 'AxiosError',
+      message: 'Request failed',
+      config: { method: 'get', url: '/auth/kids' },
+      response: {
+        get status() {
+          reads++;
+          return reads === 1 ? first : then;
+        },
+      },
+    };
+  };
+
+  it("expected: 'auto' classifies and reports one reading of a flipping status", () => {
+    logger.error('Failed to fetch kids', flipping(401, 500), {
+      expected: 'auto',
+    });
+    expect(sentry.captureException).not.toHaveBeenCalled();
+    expect(sentry.captureMessage).toHaveBeenCalledOnce();
+    expect(sentry.captureMessage.mock.calls[0]).toEqual([
+      'Expected failure: unauthorised GET /auth/kids',
+      expect.objectContaining({
+        level: 'warning',
+        tags: expect.objectContaining({ 'http.status': '401' }),
+      }),
+    ]);
+    sentry.captureMessage.mockClear();
+    logger.error('Failed to fetch kids', flipping(500, 401), {
+      expected: 'auto',
+    });
+    expect(sentry.captureMessage).toHaveBeenCalledOnce();
+    expect(sentry.captureMessage.mock.calls[0][1]).toEqual(
+      expect.objectContaining({
+        level: 'error',
+        tags: expect.objectContaining({ 'http.status': '500' }),
+      })
+    );
+  });
+
+  it("expected: 'auto' keeps the warn path for stable expected failures only", () => {
+    logger.error('Failed to fetch kids', makeAxiosError(500), {
+      expected: 'auto',
+    });
+    expect(spies.error).toHaveBeenCalledOnce();
+    logger.error('Failed to fetch kids', makeAxiosError(429), {
+      expected: 'auto',
+    });
+    expect(spies.warn).toHaveBeenCalledOnce();
+    logger.error('Failed to fetch kids', makeAxiosError(401), {
+      expected: false,
+    });
+    expect(spies.error).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads every property of a thrown value at most once', () => {
+    const reads = new Map<string, number>();
+    const counted = <T extends object>(label: string, target: T): T =>
+      new Proxy(target, {
+        get(obj, key, receiver) {
+          const name = `${label}.${String(key)}`;
+          reads.set(name, (reads.get(name) ?? 0) + 1);
+          return Reflect.get(obj, key, receiver);
+        },
+      });
+    const err = counted(
+      'error',
+      Object.assign(new Error('Network Error'), {
+        isAxiosError: true,
+        name: 'AxiosError',
+        code: 'ERR_NETWORK',
+        status: 503,
+        errno: 1,
+        errors: counted('errors', [
+          counted('member', new Error('Network Error')),
+        ]),
+        cause: counted('cause', new Error('Network Error')),
+        config: counted('config', { method: 'get', url: '/kids' }),
+        response: counted('response', { status: 503 }),
+      })
+    );
+    logger.error('Failed to fetch kids', err, { expected: 'auto' });
+    expect(sentry.captureMessage).toHaveBeenCalledOnce();
+    expect([...reads].filter(([, n]) => n > 1)).toEqual([]);
+  });
+
   it('expected:true logs at warn (breadcrumb) instead of error', () => {
     logger.error('Failed to fetch kids', new Error('401'), { expected: true });
     expect(sentry.captureException).not.toHaveBeenCalled();

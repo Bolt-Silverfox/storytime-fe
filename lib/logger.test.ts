@@ -1220,6 +1220,86 @@ describe('property: the V8 stack grammar', () => {
     ).toBe('Error: [omitted]');
   });
 
+  it('does not take a frame-shaped message under an empty name as a frame', () => {
+    const fake = `    at evil (${APP}/_next/static/chunks/fake.js:1:1)`;
+    const err = Object.assign(new Error(fake), { name: '' });
+    err.stack = `${fake}\n    at real (${APP}/_next/static/chunks/real.js:2:2)`;
+    logger.error('Failed to fetch kids', err);
+    expect(exception().stack).toBe(
+      `Error: [omitted]\n    at ${APP}/_next/static/chunks/real.js:2:2`
+    );
+  });
+
+  it.each([
+    ['counts reads', () => 'TypeError'],
+    [
+      'throws',
+      () => {
+        throw new Error('Kq7Lm');
+      },
+    ],
+  ])('neither calls a name accessor that %s nor reads the stack', (_n, get) => {
+    let nameReads = 0;
+    let stackReads = 0;
+    const err = new Error('x');
+    Object.defineProperty(err, 'stack', {
+      get: () => {
+        stackReads++;
+        return `Error: x\n    at a (${APP}/_next/static/chunks/a.js:1:1)`;
+      },
+    });
+    Object.defineProperty(err, 'name', {
+      get: () => {
+        nameReads++;
+        return get();
+      },
+    });
+    logger.error('Failed to fetch kids', err);
+    expect([nameReads, stackReads]).toEqual([0, 0]);
+    expect(exception().name).toBe('Error');
+    expect(exception()).not.toHaveProperty('stack');
+  });
+
+  it('does not read the stack when the name search runs out of prototypes', () => {
+    let stackReads = 0;
+    let proto: object = Object.create(Error.prototype, {
+      name: { get: () => 'Kq7LmError' },
+    });
+    for (let i = 0; i < 40; i++) {
+      proto = Object.create(proto);
+    }
+    const err = Object.setPrototypeOf(new Error('x'), proto) as Error;
+    Object.defineProperty(err, 'stack', {
+      get: () => {
+        stackReads++;
+        return 'Error: x';
+      },
+    });
+    logger.error('Failed to fetch kids', err);
+    expect(stackReads).toBe(0);
+  });
+
+  it('neither calls an inherited name accessor nor reads the stack', () => {
+    let stackReads = 0;
+    const proto = Object.create(Error.prototype, {
+      name: {
+        get: () => {
+          throw new Error('Kq7Lm');
+        },
+      },
+    });
+    const err = Object.setPrototypeOf(new Error('x'), proto) as Error;
+    Object.defineProperty(err, 'stack', {
+      get: () => {
+        stackReads++;
+        return 'Error: x';
+      },
+    });
+    logger.error('Failed to fetch kids', err);
+    expect(stackReads).toBe(0);
+    expect(exception().name).toBe('Error');
+  });
+
   it('keeps frames when the header is the error name and message', () => {
     const err = Object.assign(new Error('boom'), { name: 'FirebaseError' });
     err.stack = 'FirebaseError: boom\n    at a (/app/.next/x.ts:1:1)';
@@ -2293,5 +2373,58 @@ describe('what Sentry receives after beforeSend', () => {
     });
     expect(fieldsMatching(events, requestId)).toEqual([]);
     expect(fieldsMatching(breadcrumbs, requestId)).toEqual([]);
+  });
+
+  it('keeps a deep cause status within three levels of breadcrumb data', () => {
+    let cause: unknown = {
+      status: 503,
+      name: 'AxiosError',
+      code: 'ERR_BAD_RESPONSE',
+    };
+    for (let i = 0; i < 4; i++) {
+      cause = new Error('Network Error', { cause });
+    }
+    logger.error('Failed to fetch kids', cause, { expected: true });
+    logger.error('Failed to fetch kids', {
+      message: 'x',
+      cause: (cause as Error).cause,
+    });
+    const breadcrumbs = sentry.addBreadcrumb.mock.calls.map(([crumb]) => crumb);
+    const [message, hint] = sentry.captureMessage.mock.calls[0] as [
+      string,
+      Hint,
+    ];
+    const event = beforeSend(
+      { type: undefined, message, extra: hint.extra, breadcrumbs } as never,
+      {}
+    ) as unknown as {
+      extra: Record<string, unknown>;
+      breadcrumbs: { data?: Record<string, unknown> }[];
+    };
+    const depth = (node: unknown): number =>
+      node && typeof node === 'object'
+        ? 1 + Math.max(0, ...Object.values(node).map(depth))
+        : 0;
+    for (const crumb of event.breadcrumbs) {
+      expect(depth(crumb.data)).toBeLessThanOrEqual(3);
+    }
+    expect(depth(event.extra)).toBeLessThanOrEqual(3);
+    expect(event.breadcrumbs[0].data).toEqual({
+      details: [
+        {
+          name: 'Error',
+          message: 'Network Error',
+          causeName: 'AxiosError',
+          causeStatus: 503,
+          causeErrorCode: 'ERR_BAD_RESPONSE',
+        },
+      ],
+    });
+    expect(event.extra.details).toEqual({
+      message: '[omitted]',
+      causeName: 'AxiosError',
+      causeStatus: 503,
+      causeErrorCode: 'ERR_BAD_RESPONSE',
+    });
   });
 });

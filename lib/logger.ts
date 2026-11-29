@@ -485,7 +485,7 @@ function headerEnd(stack: string, name: unknown, message: unknown): number {
   if (name.length + (message?.length ?? 0) + 2 > MAX_HEADER) {
     return -1;
   }
-  const expected = message ? `${name}: ${message}` : name;
+  const expected = !message ? name : name ? `${name}: ${message}` : message;
   const next = stack.charAt(expected.length);
   return stack.startsWith(expected) &&
     (next === '' || next === '\n' || next === '\r')
@@ -499,12 +499,13 @@ function stackFrames(
   message: unknown,
   header: string
 ): string {
+  const headerAt = headerEnd(stack, name, message);
+  const headed = headerAt !== -1;
   const firstLine = stack.slice(0, MAX_FRAME_LINE + 1).split(/\r?\n/, 1)[0];
-  const headed = stackFrame(firstLine) === undefined;
-  const bodyStart = headed ? headerEnd(stack, name, message) : 0;
-  if (bodyStart === -1) {
+  if (!headed && stackFrame(firstLine) === undefined) {
     return header;
   }
+  const bodyStart = headed ? headerAt : 0;
   const lines = stack.slice(bodyStart, bodyStart + MAX_STACK).split(/\r?\n/);
   const frames: string[] = [];
   for (const line of headed ? lines.slice(1) : lines) {
@@ -562,6 +563,39 @@ function readMembers(source: Record<string, unknown>): Snapshot['members'] {
   );
 }
 
+const PLATFORM_NAME_GETTER = safeRead(
+  () =>
+    typeof DOMException === 'function'
+      ? Object.getOwnPropertyDescriptor(DOMException.prototype, 'name')?.get
+      : undefined,
+  undefined
+);
+
+function readName(value: object): { name: unknown; isData: boolean } {
+  let node: object | null = value;
+  for (let hops = 0; node && hops < 32; hops++) {
+    const owner: object = node;
+    const desc = safeRead(
+      () => Object.getOwnPropertyDescriptor(owner, 'name'),
+      THREW
+    );
+    if (desc === THREW) {
+      return { name: undefined, isData: false };
+    }
+    if (desc && 'value' in desc) {
+      return { name: desc.value, isData: true };
+    }
+    if (desc) {
+      const getter = desc.get;
+      return getter && getter === PLATFORM_NAME_GETTER
+        ? { name: safeRead(() => getter.call(value), undefined), isData: true }
+        : { name: undefined, isData: false };
+    }
+    node = safeRead(() => Object.getPrototypeOf(owner) as object | null, null);
+  }
+  return { name: undefined, isData: node === null };
+}
+
 function readSnapshot(value: object): Readonly<Snapshot> {
   const source = value as Record<string, unknown>;
   const isError = safeRead(() => value instanceof Error, false);
@@ -590,12 +624,14 @@ function readSnapshot(value: object): Readonly<Snapshot> {
     config && typeof config === 'object'
       ? (config as { url?: unknown; method?: unknown })
       : undefined;
+  const { name, isData } = readName(value);
   return Object.freeze({
     isError,
     isHttp,
-    name: safeRead(() => source.name, undefined),
+    name,
     message: safeRead(() => source.message, THREW),
-    stack: isError ? safeRead(() => source.stack, undefined) : undefined,
+    stack:
+      isError && isData ? safeRead(() => source.stack, undefined) : undefined,
     code: safeRead(() => source.code, undefined),
     status: [nested, status, statusCode].find(isHttpStatus),
     numbers,
@@ -763,7 +799,7 @@ const forSentry = <T extends Record<string, unknown>>({
 
 interface ErrorEntry extends Entry {
   exception?: Error;
-  details?: Thrown;
+  details?: unknown;
   context: Record<string, string | number>;
   tags: Record<string, string>;
   http?: HttpSummary;
@@ -779,6 +815,49 @@ function contextEntry(message: unknown, context: unknown): Entry {
     data: Object.keys(clean).length ? [clean] : [],
     crumbs: Object.keys(crumb).length ? [crumb] : [],
   };
+}
+
+function flatRecord(thrown: Thrown | undefined): unknown {
+  if (!thrown || typeof thrown !== 'object' || Array.isArray(thrown)) {
+    return thrown;
+  }
+  const flat: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(thrown)) {
+    if (key === 'errors') {
+      flat.errorCount = Array.isArray(value) ? value.length : value;
+    } else if (
+      key !== 'stack' &&
+      (value === null || typeof value !== 'object')
+    ) {
+      flat[key === 'code' ? 'errorCode' : key] = value;
+    }
+  }
+  let cause = thrown.cause;
+  let picked: Record<string, unknown> | undefined;
+  for (let hops = 0; hops <= MAX_DEPTH; hops++) {
+    if (!cause || typeof cause !== 'object' || Array.isArray(cause)) {
+      break;
+    }
+    const record = cause as Record<string, unknown>;
+    picked ??= record;
+    if (typeof record.status === 'number') {
+      picked = record;
+      break;
+    }
+    cause = record.cause;
+  }
+  if (picked) {
+    for (const [key, field] of [
+      ['causeName', 'name'],
+      ['causeStatus', 'status'],
+      ['causeErrorCode', 'code'],
+    ]) {
+      if (picked[field] !== undefined) {
+        flat[key] = picked[field];
+      }
+    }
+  }
+  return flat;
 }
 
 function errorEntry(
@@ -827,11 +906,11 @@ function errorEntry(
       ...(Object.keys(context).length ? [context] : []),
     ],
     crumbs: [
-      ...(cleaned === undefined ? [] : [cleaned]),
+      ...(cleaned === undefined ? [] : [flatRecord(cleaned)]),
       ...(Object.keys(forSentry(context)).length ? [forSentry(context)] : []),
     ],
     exception,
-    details: exception ? undefined : cleaned,
+    details: exception ? undefined : flatRecord(cleaned),
     context,
     tags: cleanTags(read('tags')),
     http:

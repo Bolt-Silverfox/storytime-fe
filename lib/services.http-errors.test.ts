@@ -145,7 +145,14 @@ describe.each(services)('%s errors', (_name, call, url, path) => {
     expect(err.message).toBe('No response from server');
     expect(isExpectedFailure(err)).toBe(true);
     logger.error('Failed to fetch kids', err, { expected: 'auto' });
+    expect(sentry.addBreadcrumb).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: 'warning',
+        message: 'Failed to fetch kids',
+      })
+    );
     expect(sentry.captureException).not.toHaveBeenCalled();
+    expect(sentry.captureMessage).not.toHaveBeenCalled();
   });
 
   it('keeps an online timeout on the error-reporting path', async () => {

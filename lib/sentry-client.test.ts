@@ -6,6 +6,7 @@ import {
   browserTracingIntegration,
   captureException,
   defaultStackParser,
+  getIsolationScope,
   setCurrentClient,
   startSpan,
 } from '@sentry/browser';
@@ -130,53 +131,102 @@ describe('sentry client wiring', () => {
   });
 });
 
-describe('SDK-collected HTTP breadcrumbs', () => {
+describe('SDK-collected breadcrumbs', () => {
   const SLUG = 'goldilocksandthreebears';
+  const OTHER_SLUG = 'ada-and-the-moon';
   const QUERY_TOKEN = 'tok-Kq7Lm';
-  const send = async (data: Record<string, unknown>, category = 'xhr') => {
+  type Crumb = {
+    category?: string;
+    message?: string;
+    data?: Record<string, unknown>;
+  };
+
+  beforeEach(() => {
+    getIsolationScope().clearBreadcrumbs();
+  });
+
+  const send = async (crumb: Crumb & { type?: string }) => {
     const client = await makeClient();
-    addBreadcrumb({ type: 'http', category, data });
+    addBreadcrumb(crumb);
     captureException(new Error('boom'));
     await client.flush(2000);
-    return JSON.stringify(envelopes);
+    const event = envelopes
+      .flatMap((envelope) => envelope[1])
+      .find(([header]) => header.type === 'event')?.[1] as
+      | { breadcrumbs?: Crumb[] }
+      | undefined;
+    expect(event).toBeDefined();
+    return {
+      crumbs: event?.breadcrumbs ?? [],
+      sent: JSON.stringify(envelopes),
+    };
   };
 
   it.each(['xhr', 'fetch'])(
     'normalises story identifiers and drops the query string in a %s breadcrumb',
     async (category) => {
-      const sent = await send(
-        {
+      const { crumbs, sent } = await send({
+        type: 'http',
+        category,
+        data: {
           method: 'GET',
           url: `https://api.storytimeapp.me/api/v1/stories/${SLUG}?token=${QUERY_TOKEN}`,
           status_code: 500,
         },
-        category
-      );
+      });
 
+      expect(crumbs).toHaveLength(1);
+      expect(crumbs[0]).toMatchObject({
+        category,
+        data: { url: '/api/v1/stories/:id', status_code: 500 },
+      });
       expect(sent).not.toContain(SLUG);
       expect(sent).not.toContain(QUERY_TOKEN);
-      expect(sent).toContain('/api/v1/stories/:id');
-      expect(sent).toContain('"status_code":500');
     }
   );
 
   it('replaces an unparseable breadcrumb URL instead of passing it through', async () => {
-    const sent = await send({
-      method: 'GET',
-      url: { secret: SLUG },
-      status_code: 500,
+    const { crumbs, sent } = await send({
+      type: 'http',
+      category: 'xhr',
+      data: { method: 'GET', url: { secret: SLUG }, status_code: 500 },
     });
 
+    expect(crumbs).toHaveLength(1);
+    expect(crumbs[0].data?.url).toBe('[omitted]');
     expect(sent).not.toContain(SLUG);
   });
 
-  it('keeps a breadcrumb that is not an HTTP request unchanged', async () => {
-    const client = await makeClient();
-    addBreadcrumb({ category: 'ui.click', message: 'button.play' });
-    captureException(new Error('boom'));
-    await client.flush(2000);
+  it('normalises both story URLs in a navigation breadcrumb', async () => {
+    const { crumbs, sent } = await send({
+      category: 'navigation',
+      data: {
+        from: `/story/${OTHER_SLUG}?utm=${QUERY_TOKEN}`,
+        to: `/story/${SLUG}`,
+      },
+    });
 
-    expect(JSON.stringify(envelopes)).toContain('button.play');
+    expect(crumbs).toHaveLength(1);
+    expect(crumbs[0]).toMatchObject({
+      category: 'navigation',
+      data: { from: '/story/:id', to: '/story/:id' },
+    });
+    expect(sent).not.toContain(SLUG);
+    expect(sent).not.toContain(OTHER_SLUG);
+    expect(sent).not.toContain(QUERY_TOKEN);
+  });
+
+  it('keeps a breadcrumb that is neither HTTP nor navigation unchanged', async () => {
+    const { crumbs } = await send({
+      category: 'ui.click',
+      message: 'button.play',
+    });
+
+    expect(crumbs).toHaveLength(1);
+    expect(crumbs[0]).toMatchObject({
+      category: 'ui.click',
+      message: 'button.play',
+    });
   });
 });
 

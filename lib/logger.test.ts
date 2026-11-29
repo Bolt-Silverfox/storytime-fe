@@ -1975,6 +1975,21 @@ describe('expected failures', () => {
     expect(sentry.captureMessage).not.toHaveBeenCalled();
   });
 
+  it('classifies an HTTP failure by the code it carried, even when a message accessor rewrites the code', () => {
+    const error = makeAxiosError(500, 'kids/7');
+    Object.defineProperty(error, 'message', {
+      get: () => {
+        error.code = 'ERR_NETWORK';
+        return 'Request failed with status code 500';
+      },
+    });
+
+    logger.error('Failed to fetch kids', error, { expected: 'auto' });
+
+    expect(sentry.captureException).toHaveBeenCalledOnce();
+    expect(sentry.captureMessage).not.toHaveBeenCalled();
+  });
+
   it('judges a 401 by the request it was raised for, even when a message accessor rewrites the request URL', () => {
     const error = makeAxiosError(401, 'auth/login');
     Object.defineProperty(error, 'message', {

@@ -685,6 +685,7 @@ function readSnapshot(value: object): Readonly<Snapshot> {
       : undefined;
   const method = request && safeRead(() => request.method, undefined);
   const url = request && safeRead(() => request.url, undefined);
+  const code = safeRead(() => source.code, undefined);
   const status = [
     () => nested,
     () => safeRead(() => source.status, undefined),
@@ -706,7 +707,7 @@ function readSnapshot(value: object): Readonly<Snapshot> {
       isError && isData && messageIsData
         ? safeRead(() => source.stack, undefined)
         : undefined,
-    code: safeRead(() => source.code, undefined),
+    code,
     status: isHttpStatus(status) ? status : undefined,
     numbers,
     cause: safeRead(() => source.cause, THREW),

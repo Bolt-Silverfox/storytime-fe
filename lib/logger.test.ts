@@ -254,20 +254,30 @@ describe('caller context: only allow-listed keys and shapes pass', () => {
     });
   });
 
-  it('keeps an upper-snake application code and a numeric code', () => {
-    expect(extraFor({ code: 'QUOTA_EXCEEDED' })).toEqual({
-      code: 'QUOTA_EXCEEDED',
+  it('keeps a registered application code and a numeric code', () => {
+    expect(extraFor({ code: 'STORY_LIMIT_EXCEEDED' })).toEqual({
+      code: 'STORY_LIMIT_EXCEEDED',
     });
     expect(extraFor({ code: 403 })).toEqual({ code: 403 });
   });
+
+  it.each(['RECOVERY_CODE', 'QUOTA_EXCEEDED', 'Kq7Lm-secret', 'TOKEN_Kq7Lm'])(
+    'marks an unregistered string code: %s',
+    (code) => {
+      expect(extraFor({ code })).toEqual({ code: '[unregistered]' });
+      sentry.captureMessage.mockClear();
+      logger.error('Failed to fetch kids', undefined, { tags: { code } });
+      expect((sentry.captureMessage.mock.calls[0][1] as Hint).tags).toEqual({
+        code: '[unregistered]',
+      });
+    }
+  );
 
   it.each([
     ['route', 42],
     ['method', 'STEAL'],
     ['status', 999],
     ['status', '500'],
-    ['code', 'Kq7Lm-secret'],
-    ['code', 'TOKEN_Kq7Lm'],
     ['code', 123456],
     ['attempt', 123456],
     ['durationMs', -1],
@@ -1078,6 +1088,13 @@ describe('property: the V8 stack grammar', () => {
     expect(report('boom', stack)).toBe('Error: [omitted]');
   });
 
+  it('keeps only the header when the header is oversized', () => {
+    const message = 'x'.repeat(5_000);
+    expect(
+      report(message, `Error: ${message}\n    at a (/app/.next/x.js:1:1)`)
+    ).toBe('Error: [omitted]');
+  });
+
   it('keeps frames when the header is the error name and message', () => {
     const err = Object.assign(new Error('boom'), { name: 'FirebaseError' });
     err.stack = 'FirebaseError: boom\n    at a (/app/.next/x.ts:1:1)';
@@ -1402,7 +1419,7 @@ describe('expected failures', () => {
     expect(sentry.captureMessage).not.toHaveBeenCalled();
   });
 
-  it('keeps the rate-limiter map bounded by evicting the oldest endpoint', () => {
+  it('keeps the rate-limiter map bounded without evicting a key inside its cooldown', () => {
     vi.useFakeTimers();
     const methods = [
       'get',
@@ -1428,12 +1445,19 @@ describe('expected failures', () => {
         }
       }
     }
-    expect(sentry.captureMessage).toHaveBeenCalledTimes(2 * 7 * 19);
+    expect(sentry.captureMessage).toHaveBeenCalledTimes(200);
     sentry.captureMessage.mockClear();
+    send('get', urls[0], false);
     send('options', urls[18], true);
     expect(sentry.captureMessage).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(61_000);
+    send('options', urls[18], true);
     send('get', urls[0], false);
-    expect(sentry.captureMessage).toHaveBeenCalledOnce();
+    expect(sentry.captureMessage).toHaveBeenCalledTimes(2);
+    sentry.captureMessage.mockClear();
+    send('options', urls[18], true);
+    send('get', urls[0], false);
+    expect(sentry.captureMessage).not.toHaveBeenCalled();
   });
 
   it('retries after a capture that threw', () => {

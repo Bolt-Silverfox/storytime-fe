@@ -36,6 +36,12 @@ describe('fieldsMatching', () => {
     ).toEqual(['$.value.01']);
     expect(
       fieldsMatching(
+        { value: Object.assign(new String('ok'), { '-1': 'marker' }) },
+        'marker'
+      )
+    ).toEqual(['$.value.-1']);
+    expect(
+      fieldsMatching(
         { value: Object.assign(new Number(1), { detail: 'marker' }) },
         'marker'
       )

@@ -246,7 +246,11 @@ const ERROR_CODES = new Set([
 const isKnownCode = (code: unknown): code is string =>
   typeof code === 'string' && ERROR_CODES.has(code);
 
-const APP_CODE = /^[A-Z]{2,16}(?:_[A-Z]{2,16}){0,3}$/;
+const APP_CODES = new Set([
+  'STORY_LIMIT_EXCEEDED',
+  'ACCOUNT_EXISTS_LINK_REQUIRED',
+]);
+const UNREGISTERED = '[unregistered]';
 const UUID =
   /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 
@@ -259,12 +263,15 @@ const CONTEXT_RULES: Record<keyof LogContext, Rule> = {
       ? v.toUpperCase()
       : undefined,
   status: (v) => (isHttpStatus(v) ? v : undefined),
-  code: (v) =>
-    isSmallCount(v) ||
-    isKnownCode(v) ||
-    (typeof v === 'string' && APP_CODE.test(v))
-      ? (v as string | number)
-      : undefined,
+  code: (v) => {
+    if (isSmallCount(v) || isKnownCode(v)) {
+      return v;
+    }
+    if (typeof v !== 'string') {
+      return undefined;
+    }
+    return APP_CODES.has(v) ? v : UNREGISTERED;
+  },
   durationMs: (v) =>
     typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined,
   requestId: (v) => (typeof v === 'string' && UUID.test(v) ? v : undefined),
@@ -352,6 +359,7 @@ const NUMERIC_KEYS = [
 
 const MAX_FRAMES = 30;
 const MAX_FRAME_LINE = 1_000;
+const MAX_HEADER = 2_000;
 const MAX_STACK = 64_000;
 const FRAME_LOCATION = /^(\S{1,800}?):(\d{1,7}):(\d{1,7})$/;
 const V8_CALL =
@@ -447,6 +455,9 @@ function headerEnd(stack: string, name: unknown, message: unknown): number {
     return -1;
   }
   if (message !== undefined && typeof message !== 'string') {
+    return -1;
+  }
+  if (name.length + (message?.length ?? 0) + 2 > MAX_HEADER) {
     return -1;
   }
   const expected = message ? `${name}: ${message}` : name;
@@ -1006,11 +1017,19 @@ function maybeReportExpectedOutage(entry: ErrorEntry): void {
   const key = `${http.method ?? ''} ${http.path ?? ''} ${network ? 'net' : '401'}`;
   const now = monotonicNow();
   const last = lastOutageEvent.get(key);
-  if (
-    last !== undefined &&
-    now >= last.at &&
-    now - last.at < OUTAGE_EVENT_INTERVAL_MS
-  ) {
+  const cooling = (entry: { at: number }) =>
+    now >= entry.at && now - entry.at < OUTAGE_EVENT_INTERVAL_MS;
+  if (last === undefined && lastOutageEvent.size >= MAX_OUTAGE_KEYS) {
+    for (const [stale, entry] of lastOutageEvent) {
+      if (!cooling(entry)) {
+        lastOutageEvent.delete(stale);
+      }
+    }
+    if (lastOutageEvent.size >= MAX_OUTAGE_KEYS) {
+      return;
+    }
+  }
+  if (last !== undefined && cooling(last)) {
     return;
   }
   const reports = (last?.reports ?? 0) + 1;
@@ -1038,12 +1057,6 @@ function maybeReportExpectedOutage(entry: ErrorEntry): void {
   );
   lastOutageEvent.delete(key);
   lastOutageEvent.set(key, { at: now, reports });
-  if (lastOutageEvent.size > MAX_OUTAGE_KEYS) {
-    const oldest = lastOutageEvent.keys().next().value;
-    if (oldest !== undefined) {
-      lastOutageEvent.delete(oldest);
-    }
-  }
 }
 
 export interface Logger {

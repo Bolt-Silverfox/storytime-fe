@@ -68,6 +68,7 @@ export function fieldsMatching(value: unknown, callerNeedle: Needle): string[] {
             key === 'length' ||
             (typeof key === 'string' &&
               Number.isInteger(Number(key)) &&
+              Number(key) >= 0 &&
               String(Number(key)) === key &&
               Number(key) < primitive.length)
         : () => false;

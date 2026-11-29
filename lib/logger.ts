@@ -91,9 +91,12 @@ function safeRead<T, F>(read: () => T, fallback: F): T | F {
   }
 }
 
+const isShort = (value: unknown, max = 64): value is string =>
+  typeof value === 'string' && value.length <= max;
+
 const LISTED = new Set<unknown>(LOG_MESSAGES);
 const listedMessage = (message: unknown): string =>
-  LISTED.has(message) ? (message as string) : UNLISTED;
+  isShort(message) && LISTED.has(message) ? message : UNLISTED;
 
 const ROUTES = `
   auth/apple auth/google auth/change-password auth/kids/:id auth/link/apple
@@ -278,7 +281,7 @@ const UNREGISTERED = '[unregistered]';
 
 const isRegisteredCode = (code: unknown): code is string | number =>
   typeof code === 'string'
-    ? ERROR_CODES.has(code) || APP_CODES.has(code)
+    ? isShort(code) && (ERROR_CODES.has(code) || APP_CODES.has(code))
     : typeof code === 'number' && NUMERIC_CODES.has(code);
 const UUID =
   /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
@@ -288,14 +291,14 @@ type Rule = (value: unknown) => string | number | undefined;
 const CONTEXT_RULES: Record<keyof LogContext, Rule> = {
   route: urlPath,
   method: (v) =>
-    typeof v === 'string' && HTTP_METHODS.has(v.toUpperCase())
+    isShort(v, 7) && HTTP_METHODS.has(v.toUpperCase())
       ? v.toUpperCase()
       : undefined,
   status: (v) => (isHttpStatus(v) ? v : undefined),
   errorCode: (v) => (isRegisteredCode(v) ? v : UNREGISTERED),
   durationMs: (v) =>
     typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined,
-  requestId: (v) => (typeof v === 'string' && UUID.test(v) ? v : undefined),
+  requestId: (v) => (isShort(v, 36) && UUID.test(v) ? v : undefined),
   attempt: (v) => (isSmallCount(v) ? v : undefined),
 };
 const CONTEXT_KEYS = Object.keys(CONTEXT_RULES) as (keyof LogContext)[];
@@ -671,7 +674,7 @@ function cleanRecord(
   const { isError, isHttp, name, message, stack, code, cause, members } =
     snapshot;
   const record: Record<string, unknown> = {};
-  if (typeof name === 'string' && ERROR_NAMES.has(name)) {
+  if (isShort(name) && ERROR_NAMES.has(name)) {
     record.name = name;
   } else if (isError || isHttp) {
     record.name = isError ? 'Error' : 'AxiosError';
@@ -750,7 +753,13 @@ interface HttpSummary extends HttpFields {
 interface Entry {
   message: string;
   data: unknown[];
+  crumbs: unknown[];
 }
+
+const forSentry = <T extends Record<string, unknown>>({
+  requestId: _,
+  ...rest
+}: T): Omit<T, 'requestId'> => rest;
 
 interface ErrorEntry extends Entry {
   exception?: Error;
@@ -764,9 +773,11 @@ interface ErrorEntry extends Entry {
 
 function contextEntry(message: unknown, context: unknown): Entry {
   const clean = cleanContext(context);
+  const crumb = forSentry(clean);
   return {
     message: listedMessage(message),
     data: Object.keys(clean).length ? [clean] : [],
+    crumbs: Object.keys(crumb).length ? [crumb] : [],
   };
 }
 
@@ -815,6 +826,10 @@ function errorEntry(
       ...(cleaned === undefined ? [] : [cleaned]),
       ...(Object.keys(context).length ? [context] : []),
     ],
+    crumbs: [
+      ...(cleaned === undefined ? [] : [cleaned]),
+      ...(Object.keys(forSentry(context)).length ? [forSentry(context)] : []),
+    ],
     exception,
     details: exception ? undefined : cleaned,
     context,
@@ -857,7 +872,7 @@ const FETCH_FAILURE =
   /^(?:Failed to fetch|Load failed|NetworkError when attempting to fetch resource\.|Network Error)$/;
 
 const isFetchFailureMessage = (message: unknown) =>
-  typeof message === 'string' && FETCH_FAILURE.test(message);
+  isShort(message) && FETCH_FAILURE.test(message);
 
 function classifySnapshot(
   { name, code, status, message }: Readonly<Snapshot>,
@@ -879,7 +894,7 @@ function classifySnapshot(
     return false;
   }
   return (
-    (typeof code === 'string' && OFFLINE_CODES.has(code)) ||
+    (isShort(code) && OFFLINE_CODES.has(code)) ||
     (name === 'TypeError' && isFetchFailureMessage(message))
   );
 }
@@ -955,7 +970,7 @@ function sendBreadcrumb(level: 'warning' | 'error', entry: Entry): void {
     category: 'log',
     level,
     message: entry.message,
-    ...(entry.data.length ? { data: { details: entry.data } } : {}),
+    ...(entry.crumbs.length ? { data: { details: entry.crumbs } } : {}),
   });
 }
 
@@ -964,10 +979,8 @@ function report(entry: ErrorEntry): void {
     return;
   }
   const { http } = entry;
-  const { requestId: _tag, ...callerTags } = entry.tags;
-  const { requestId: _extra, ...context } = entry.context;
   const tags: Record<string, string> = {
-    ...callerTags,
+    ...forSentry(entry.tags),
     ...(http?.status === undefined
       ? {}
       : { 'http.status': String(http.status) }),
@@ -975,7 +988,7 @@ function report(entry: ErrorEntry): void {
     ...(http?.path ? { 'http.path': http.path } : {}),
   };
   const extra: Record<string, unknown> = {
-    ...context,
+    ...forSentry(entry.context),
     logMessage: entry.message,
     ...(entry.details === undefined ? {} : { details: entry.details }),
   };
@@ -1133,7 +1146,11 @@ export const logger: Logger = {
       }
       safely(() => writeConsole('error', entry));
       safely(() =>
-        sendBreadcrumb('error', { message: entry.message, data: [] })
+        sendBreadcrumb('error', {
+          message: entry.message,
+          data: [],
+          crumbs: [],
+        })
       );
       safely(() => report(entry));
     }),

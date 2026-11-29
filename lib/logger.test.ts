@@ -259,6 +259,16 @@ describe('caller context: only allow-listed keys and shapes pass', () => {
     });
   });
 
+  it('rejects an oversized method without upper-casing it', () => {
+    const upper = vi.spyOn(String.prototype, 'toUpperCase');
+    expect(extraFor({ method: 'g'.repeat(1_000_000) })).toEqual({
+      method: '[REDACTED]',
+    });
+    expect(
+      upper.mock.contexts.filter((text) => String(text).length > 7)
+    ).toEqual([]);
+  });
+
   it('applies the URL budget before looking at the text', () => {
     expect(extraFor({ route: `${' '.repeat(4_000)}/kids/7` })).toEqual({
       route: '[REDACTED]',
@@ -2209,5 +2219,79 @@ describe('what Sentry receives after beforeSend', () => {
       'GET',
       '/kids/:id',
     ]);
+  });
+
+  it('sends each context field only to extra and breadcrumbs, and requestId nowhere', () => {
+    const fields: LogContext = {
+      route: '/stories/7/audio',
+      method: 'patch',
+      status: 418,
+      errorCode: 'STORY_LIMIT_EXCEEDED',
+      durationMs: 12.5,
+      requestId,
+      attempt: 3,
+    };
+    logger.warn('Failed to fetch kids', fields);
+    logger.error('Failed to fetch kids', new Error('x'), { context: fields });
+    logger.error('Failed to fetch kids', makeAxiosError(401, '/kids/7'), {
+      expected: true,
+      context: fields,
+    });
+    const breadcrumbs = sentry.addBreadcrumb.mock.calls.map(([crumb]) => crumb);
+    const events = [
+      [undefined, exceptionHint()],
+      sentry.captureMessage.mock.calls[0],
+    ].map(([message, hint]) => {
+      const { tags, extra, contexts, fingerprint } = hint as Hint;
+      return beforeSend(
+        {
+          type: undefined,
+          message,
+          tags,
+          extra,
+          contexts,
+          fingerprint,
+          breadcrumbs,
+        } as never,
+        {}
+      ) as unknown as Record<string, unknown>;
+    });
+    const keysIn = (node: unknown, found = new Set<string>()): Set<string> => {
+      if (node && typeof node === 'object') {
+        for (const [key, value] of Object.entries(node)) {
+          found.add(key);
+          keysIn(value, found);
+        }
+      }
+      return found;
+    };
+    const surfaces = [
+      'extra',
+      'tags',
+      'contexts',
+      'breadcrumbs',
+      'fingerprint',
+      'message',
+    ];
+    const reach = (field: string) =>
+      surfaces.filter((surface) =>
+        events.some((event) => keysIn({ x: event[surface] }).has(field))
+      );
+    for (const field of Object.keys(fields)) {
+      expect([field, reach(field)]).toEqual([
+        field,
+        field === 'requestId' ? [] : ['extra', 'breadcrumbs'],
+      ]);
+    }
+    expect(events[0].extra).toMatchObject({
+      route: '/stories/:id/audio',
+      method: 'PATCH',
+      status: 418,
+      errorCode: 'STORY_LIMIT_EXCEEDED',
+      durationMs: 12.5,
+      attempt: 3,
+    });
+    expect(fieldsMatching(events, requestId)).toEqual([]);
+    expect(fieldsMatching(breadcrumbs, requestId)).toEqual([]);
   });
 });

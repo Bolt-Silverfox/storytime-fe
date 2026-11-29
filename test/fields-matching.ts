@@ -16,6 +16,14 @@ const BOXED: ((this: unknown) => unknown)[] = [
   Symbol.prototype.valueOf,
 ];
 
+const FUNCTION_BUILTINS = new Set<PropertyKey>([
+  'length',
+  'name',
+  'prototype',
+  'arguments',
+  'caller',
+]);
+
 const unbox = (node: object): unknown => {
   for (const unwrap of BOXED) {
     try {
@@ -102,7 +110,7 @@ export function fieldsMatching(value: unknown, callerNeedle: Needle): string[] {
       if (
         errorFields.includes(key as string) ||
         characters(key) ||
-        (callable && !Object.getOwnPropertyDescriptor(node, key)?.enumerable)
+        (callable && FUNCTION_BUILTINS.has(key))
       ) {
         continue;
       }

@@ -2,6 +2,30 @@ import * as Sentry from '@sentry/nextjs';
 import { breadcrumbUrl, isLoggerConsoleCall } from '@/lib/logger';
 import { beforeSend, beforeSendTransaction } from '@/lib/sentry-scrub';
 
+// The browser SDK adds the page's Referer to request.headers, which can carry
+// a story slug; the scrubber leaves it alone, so it is dropped before scrubbing.
+const withoutReferer = <
+  T extends { request?: { headers?: Record<string, unknown> } },
+>(
+  event: T
+): T => {
+  const headers = event.request?.headers;
+  if (!headers) {
+    return event;
+  }
+  return {
+    ...event,
+    request: {
+      ...event.request,
+      headers: Object.fromEntries(
+        Object.entries(headers).filter(
+          ([name]) => name.toLowerCase() !== 'referer'
+        )
+      ),
+    },
+  };
+};
+
 // Client-side-only Sentry. We deliberately do NOT add the server/edge
 // instrumentation (instrumentation.ts + sentry.server/edge.config): under
 // Next.js 16 + Turbopack the OpenTelemetry-based server hook fails to resolve
@@ -19,8 +43,9 @@ Sentry.init({
   // Light performance sampling; errors are always captured.
   tracesSampleRate: 0.1,
   traceLifecycle: 'static',
-  beforeSend,
-  beforeSendTransaction,
+  beforeSend: (event, hint) => beforeSend(withoutReferer(event), hint),
+  beforeSendTransaction: (event, hint) =>
+    beforeSendTransaction(withoutReferer(event), hint),
   // The logger records its own breadcrumb for warn/error; drop the duplicate
   // that Sentry's console integration would add for the logger's console write.
   // Matched by console level and exact arguments, so raw console.* calls are kept.

@@ -230,6 +230,42 @@ describe('SDK-collected breadcrumbs', () => {
   });
 });
 
+describe('SDK-collected request headers', () => {
+  const SLUG = 'ada-and-the-moon';
+
+  it.each([
+    ['an error event', 'event'],
+    ['a transaction', 'transaction'],
+  ] as const)(
+    'removes the Referer header, in any casing, from %s',
+    async (_label, kind) => {
+      const client = await makeClient();
+      const request = {
+        url: 'https://web.storytimeapp.me/dashboard',
+        headers: {
+          Referer: `https://web.storytimeapp.me/story/${SLUG}`,
+          referer: `https://web.storytimeapp.me/story/${SLUG}`,
+          'User-Agent': 'unit-test-agent',
+        },
+      };
+      if (kind === 'event') {
+        client.captureEvent({ message: 'boom', request });
+      } else {
+        client.captureEvent({
+          type: 'transaction',
+          transaction: '/dashboard',
+          request,
+        });
+      }
+      await client.flush(2000);
+
+      const sent = JSON.stringify(envelopes);
+      expect(sent).not.toContain(SLUG);
+      expect(sent).toContain('unit-test-agent');
+    }
+  );
+});
+
 describe('instrumentation options', () => {
   it('passes traceLifecycle static to Sentry.init', async () => {
     await makeClient();

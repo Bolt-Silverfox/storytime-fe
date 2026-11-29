@@ -1975,6 +1975,76 @@ describe('expected failures', () => {
     expect(sentry.captureMessage).not.toHaveBeenCalled();
   });
 
+  it('does not forward timeout-shaped text that came from an HTTP response, and reports a fixed description for any timeout', () => {
+    const fromServer = {
+      isAxiosError: true,
+      name: 'AxiosError',
+      message: 'timeout of 482913ms exceeded',
+      status: 500,
+      config: { method: 'get', url: 'kids/7' },
+    };
+    const clientTimeout = new AxiosError(
+      'timeout of 1000ms exceeded',
+      'ECONNABORTED',
+      { url: 'kids/7', method: 'get', headers: new AxiosHeaders() } as never
+    );
+
+    logger.error('Failed to fetch kids', fromServer);
+    logger.error('Failed to fetch kids', clientTimeout);
+
+    expect(fieldsMatching(sinks(), '482913')).toEqual([]);
+    expect(fieldsMatching(sinks(), 'timeout of')).toEqual([]);
+    expect(exception().message).toBe('Request timed out');
+  });
+
+  it('selects the failure status before reading diagnostic numbers that a getter could change', () => {
+    const rejection = {
+      isAxiosError: true,
+      name: 'AxiosError',
+      code: 'ERR_BAD_RESPONSE',
+      status: 500,
+      config: { method: 'get', url: 'auth/kids' },
+    };
+    Object.defineProperty(rejection, 'errno', {
+      get: () => {
+        rejection.status = 401;
+        return 1;
+      },
+    });
+
+    logger.error('Failed to fetch kids', rejection, { expected: 'auto' });
+
+    expect(sentry.captureMessage).toHaveBeenCalledOnce();
+    expect(sentry.captureMessage.mock.calls[0][1]).toMatchObject({
+      level: 'error',
+    });
+  });
+
+  it('does not read the stack when the prototype chain cannot be walked to its end', () => {
+    let stackReads = 0;
+    const target = new Error('boom');
+    Object.defineProperty(target, 'stack', {
+      get: () => {
+        stackReads++;
+        return `Error: boom\n    at a (${APP}/_next/static/chunks/a.js:1:1)`;
+      },
+    });
+    let lookups = 0;
+    const proxy = new Proxy(target, {
+      getPrototypeOf(base) {
+        lookups++;
+        if (lookups > 1) {
+          throw new Error('trap');
+        }
+        return Reflect.getPrototypeOf(base);
+      },
+    });
+
+    logger.error('Failed to fetch kids', proxy);
+
+    expect(stackReads).toBe(0);
+  });
+
   it('classifies an HTTP failure by the code it carried, even when a message accessor rewrites the code', () => {
     const error = makeAxiosError(500, 'kids/7');
     Object.defineProperty(error, 'message', {

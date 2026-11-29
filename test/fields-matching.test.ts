@@ -140,6 +140,15 @@ describe('fieldsMatching', () => {
     expect(fieldsMatching({ nested: callable }, 'length')).toEqual([]);
   });
 
+  it('keeps non-enumerable custom function properties searchable', () => {
+    const callable = Object.defineProperty(() => undefined, 'detail', {
+      value: 'marker',
+    });
+    expect(fieldsMatching({ nested: callable }, 'marker')).toEqual([
+      '$.nested.detail',
+    ]);
+  });
+
   it('checks symbol keys and values held under them', () => {
     const value = { [Symbol('marker')]: 1, [Symbol('k')]: 'marker' };
     expect(fieldsMatching(value, 'marker')).toEqual([

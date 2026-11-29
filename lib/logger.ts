@@ -351,17 +351,23 @@ function cleanTags(tags: unknown): Record<string, string> {
 }
 
 const STATUS_MESSAGE = /^Request failed with status code [1-5]\d\d$/;
+const TIMEOUT_MESSAGE = /^timeout of \d{1,9}ms exceeded$/;
+const TIMED_OUT = 'Request timed out';
 const LIBRARY_MESSAGES = [
   STATUS_MESSAGE,
-  /^timeout of \d{1,9}ms exceeded$/,
   /^(?:Network Error|canceled|Failed to fetch|Load failed|No response from server|Unexpected error)$/,
   /^NetworkError when attempting to fetch resource\.$/,
   /^(?:The user aborted a request|The operation was aborted|signal is aborted without reason)\.?$/,
 ];
-const libraryMessage = (text: string): string =>
-  text.length <= 120 && LIBRARY_MESSAGES.some((re) => re.test(text))
-    ? text
-    : OMITTED;
+const libraryMessage = (text: string): string => {
+  if (text.length > 120) {
+    return OMITTED;
+  }
+  if (TIMEOUT_MESSAGE.test(text)) {
+    return TIMED_OUT;
+  }
+  return LIBRARY_MESSAGES.some((re) => re.test(text)) ? text : OMITTED;
+};
 
 const ERROR_NAMES = new Set([
   'Error',
@@ -627,7 +633,14 @@ function isDataProperty(value: object, key: string): boolean {
     if (desc) {
       return 'value' in desc;
     }
-    node = safeRead(() => Object.getPrototypeOf(owner) as object | null, null);
+    const next = safeRead(
+      () => Object.getPrototypeOf(owner) as object | null,
+      THREW
+    );
+    if (next === THREW) {
+      return false;
+    }
+    node = next;
   }
   return node === null;
 }
@@ -652,7 +665,14 @@ function readName(value: object): { name: unknown; isData: boolean } {
         ? { name: safeRead(() => getter.call(value), undefined), isData: true }
         : { name: undefined, isData: false };
     }
-    node = safeRead(() => Object.getPrototypeOf(owner) as object | null, null);
+    const next = safeRead(
+      () => Object.getPrototypeOf(owner) as object | null,
+      THREW
+    );
+    if (next === THREW) {
+      return { name: undefined, isData: false };
+    }
+    node = next;
   }
   return { name: undefined, isData: node === null };
 }
@@ -666,13 +686,6 @@ function readSnapshot(value: object): Readonly<Snapshot> {
       ('config' in value && 'response' in value),
     false
   );
-  const numbers: Snapshot['numbers'] = {};
-  for (const key of NUMERIC_KEYS) {
-    const prop = safeRead(() => source[key], undefined);
-    if (typeof prop === 'number' && NUMERIC_FIELDS[key](prop)) {
-      numbers[key] = prop;
-    }
-  }
   const response = safeRead(() => source.response, undefined);
   const nested =
     response && typeof response === 'object'
@@ -694,6 +707,13 @@ function readSnapshot(value: object): Readonly<Snapshot> {
     (found, next) => (isHttpStatus(found) ? found : next()),
     undefined
   );
+  const numbers: Snapshot['numbers'] = {};
+  for (const key of NUMERIC_KEYS) {
+    const prop = safeRead(() => source[key], undefined);
+    if (typeof prop === 'number' && NUMERIC_FIELDS[key](prop)) {
+      numbers[key] = prop;
+    }
+  }
   const { name, isData } = readName(value);
   const messageIsData = isDataProperty(value, 'message');
   const message = safeRead(() => source.message, THREW);

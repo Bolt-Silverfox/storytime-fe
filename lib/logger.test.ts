@@ -163,6 +163,7 @@ describe('level routing', () => {
       status: 500,
       durationMs: 12,
       logMessage: 'Failed to fetch kids',
+      details: { name: 'Error', message: '[omitted]' },
     });
   });
 
@@ -1160,6 +1161,25 @@ describe('property: the V8 stack grammar', () => {
         `@${asset('a', '1:2')}`,
         '[native code]',
         `@${asset('b', '3:4')}`,
+      ].join('\n')
+    );
+    expect(fieldsMatching(sinks(), 'Kq7Lm')).toEqual([]);
+  });
+
+  it('keeps JavaScriptCore global, eval and module code frames', () => {
+    const err = new Error('x');
+    err.stack = [
+      `global code@${asset('a', '1:2')}`,
+      `eval code@${asset('b', '3:4')}`,
+      `module code@https://evil.example/Kq7Lm.js:5:6`,
+      `Kq7Lm code@${asset('c', '7:8')}`,
+    ].join('\n');
+    logger.error('Failed to fetch kids', err);
+    expect(exception().stack).toBe(
+      [
+        `@${asset('a', '1:2')}`,
+        `@${asset('b', '3:4')}`,
+        '@[external]:5:6',
       ].join('\n')
     );
     expect(fieldsMatching(sinks(), 'Kq7Lm')).toEqual([]);
@@ -2250,6 +2270,14 @@ describe('what Sentry receives after beforeSend', () => {
       durationMs: 12,
       attempt: 1,
       logMessage: 'Failed to fetch kids',
+      details: {
+        name: 'AxiosError',
+        message: 'Request failed with status code 400',
+        errorCode: 'ERR_BAD_RESPONSE',
+        status: 400,
+        method: 'GET',
+        path: '/kids/:id',
+      },
     });
     expect(event.tags).toEqual({
       errorCode: 'STORY_LIMIT_EXCEEDED',
@@ -2426,5 +2454,29 @@ describe('what Sentry receives after beforeSend', () => {
       causeStatus: 503,
       causeErrorCode: 'ERR_BAD_RESPONSE',
     });
+  });
+
+  it('puts the approved error summary on exception events', () => {
+    const err = Object.assign(new Error('Kq7Lm'), {
+      name: 'FirebaseError',
+      code: 'messaging/token-subscribe-failed',
+      cause: { status: 503 },
+    });
+    logger.error('Failed to fetch kids', err, {
+      context: { requestId, status: 500 },
+    });
+    expect(sentry.captureException).toHaveBeenCalledOnce();
+    const event = sent(exceptionHint());
+    expect(event.extra).toEqual({
+      status: 500,
+      logMessage: 'Failed to fetch kids',
+      details: {
+        name: 'FirebaseError',
+        message: '[omitted]',
+        errorCode: 'messaging/token-subscribe-failed',
+        causeStatus: 503,
+      },
+    });
+    expect(fieldsMatching(event, /Kq7Lm|9f1c2d3e/)).toEqual([]);
   });
 });

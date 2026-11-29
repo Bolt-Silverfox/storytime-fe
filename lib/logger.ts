@@ -393,7 +393,8 @@ const V8_BARE = /^\s*at (async )?(\S{1,820})$/;
 const V8_EVAL = /^eval at [\w$.<>[\]]{1,120} \((\S{1,820})\), \S{1,820}$/;
 const COMBINATOR_FRAME =
   /^\s*at (async )?Promise\.(all|allSettled|any) \(index (\d{1,7})\)$/;
-const GECKO_FRAME = /^([\w$.<>/[\]*]{0,120})@(\S{0,820})$/;
+const GECKO_FRAME =
+  /^((?:global|eval|module) code|[\w$.<>/[\]*]{0,120})@(\S{0,820})$/;
 const NATIVE_FRAME = /^(?:[\w$.<>/[\]*]{0,120}(@))?\[native code\]$/;
 const FILE_NAME = /^[\w.-]{1,100}$/;
 const BUILD_PATH =
@@ -910,7 +911,7 @@ function errorEntry(
       ...(Object.keys(forSentry(context)).length ? [forSentry(context)] : []),
     ],
     exception,
-    details: exception ? undefined : flatRecord(cleaned),
+    details: flatRecord(cleaned),
     context,
     tags: cleanTags(read('tags')),
     http:

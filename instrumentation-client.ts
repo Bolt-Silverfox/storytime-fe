@@ -1,5 +1,5 @@
 import * as Sentry from '@sentry/nextjs';
-import { isLoggerConsoleCall } from '@/lib/logger';
+import { breadcrumbUrl, isLoggerConsoleCall } from '@/lib/logger';
 import { beforeSend, beforeSendTransaction } from '@/lib/sentry-scrub';
 
 // Client-side-only Sentry. We deliberately do NOT add the server/edge
@@ -24,11 +24,23 @@ Sentry.init({
   // The logger records its own breadcrumb for warn/error; drop the duplicate
   // that Sentry's console integration would add for the logger's console write.
   // Matched by console level and exact arguments, so raw console.* calls are kept.
-  beforeBreadcrumb: (breadcrumb, hint) =>
-    breadcrumb.category === 'console' &&
-    isLoggerConsoleCall(hint?.input, hint?.level)
-      ? null
-      : breadcrumb,
+  // The SDK's own xhr/fetch breadcrumbs carry the full request URL, which can
+  // hold a story slug or query string, so it is reduced to its route.
+  beforeBreadcrumb: (breadcrumb, hint) => {
+    if (
+      breadcrumb.category === 'console' &&
+      isLoggerConsoleCall(hint?.input, hint?.level)
+    ) {
+      return null;
+    }
+    if (breadcrumb.type === 'http' && breadcrumb.data) {
+      return {
+        ...breadcrumb,
+        data: { ...breadcrumb.data, url: breadcrumbUrl(breadcrumb.data.url) },
+      };
+    }
+    return breadcrumb;
+  },
 });
 
 // Instruments App Router client-side navigations for tracing.

@@ -230,6 +230,11 @@ function urlPath(raw: unknown): string | undefined {
   return url && normalisePath(url.pathname);
 }
 
+/** The route-normalised path of a request URL, with no origin, query or fragment. */
+export function breadcrumbUrl(raw: unknown): string {
+  return urlPath(raw) ?? OMITTED;
+}
+
 function apiRoute(raw: unknown): string | undefined {
   const url = parseUrl(raw);
   return url && normalisePath(url.pathname, false);

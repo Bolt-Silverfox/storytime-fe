@@ -1,8 +1,10 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import {
+  addBreadcrumb,
   BrowserClient,
   browserTracingIntegration,
+  captureException,
   defaultStackParser,
   setCurrentClient,
   startSpan,
@@ -125,6 +127,56 @@ describe('sentry client wiring', () => {
     expect(sent).not.toContain(encodeURIComponent(PARENT_EMAIL));
     expect(sent).not.toContain(KID_ID);
     expect(sent).toContain('/verify-email?[Filtered]');
+  });
+});
+
+describe('SDK-collected HTTP breadcrumbs', () => {
+  const SLUG = 'goldilocksandthreebears';
+  const QUERY_TOKEN = 'tok-Kq7Lm';
+  const send = async (data: Record<string, unknown>, category = 'xhr') => {
+    const client = await makeClient();
+    addBreadcrumb({ type: 'http', category, data });
+    captureException(new Error('boom'));
+    await client.flush(2000);
+    return JSON.stringify(envelopes);
+  };
+
+  it.each(['xhr', 'fetch'])(
+    'normalises story identifiers and drops the query string in a %s breadcrumb',
+    async (category) => {
+      const sent = await send(
+        {
+          method: 'GET',
+          url: `https://api.storytimeapp.me/api/v1/stories/${SLUG}?token=${QUERY_TOKEN}`,
+          status_code: 500,
+        },
+        category
+      );
+
+      expect(sent).not.toContain(SLUG);
+      expect(sent).not.toContain(QUERY_TOKEN);
+      expect(sent).toContain('/api/v1/stories/:id');
+      expect(sent).toContain('"status_code":500');
+    }
+  );
+
+  it('replaces an unparseable breadcrumb URL instead of passing it through', async () => {
+    const sent = await send({
+      method: 'GET',
+      url: { secret: SLUG },
+      status_code: 500,
+    });
+
+    expect(sent).not.toContain(SLUG);
+  });
+
+  it('keeps a breadcrumb that is not an HTTP request unchanged', async () => {
+    const client = await makeClient();
+    addBreadcrumb({ category: 'ui.click', message: 'button.play' });
+    captureException(new Error('boom'));
+    await client.flush(2000);
+
+    expect(JSON.stringify(envelopes)).toContain('button.play');
   });
 });
 

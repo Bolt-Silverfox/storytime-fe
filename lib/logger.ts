@@ -43,8 +43,9 @@ export interface LogContext {
   route?: string;
   method?: string;
   status?: number;
-  code?: string | number;
+  errorCode?: string | number;
   durationMs?: number;
+  /** Console only: Sentry's scrubber would rewrite a UUID to :id. */
   requestId?: string;
   attempt?: number;
 }
@@ -191,17 +192,28 @@ function normalisePath(pathname: string): string {
   return `/${[...prefix, ...shown].join('/')}`;
 }
 
-function isRegisteredRoute(path: string): boolean {
-  const { rest } = routeWords(path);
+function parseUrl(raw: unknown): URL | undefined {
+  if (typeof raw !== 'string') {
+    return undefined;
+  }
+  const bounded = raw.slice(0, MAX_URL);
+  return bounded.trim() === ''
+    ? undefined
+    : safeRead(() => new URL(bounded, RELATIVE_BASE), undefined);
+}
+
+function isRegisteredUrl(raw: unknown): boolean {
+  if (typeof raw !== 'string' || raw.length > MAX_URL) {
+    return false;
+  }
+  const url = parseUrl(raw);
+  if (!url || url.pathname.split('/').length > MAX_SEGMENTS + 1) {
+    return false;
+  }
+  const { rest } = routeWords(url.pathname);
   return (
     rest.length > 0 && longestRoute(ROUTE_TREE, rest, 0)?.length === rest.length
   );
-}
-
-function parseUrl(raw: unknown): URL | undefined {
-  return typeof raw === 'string' && raw.trim() !== ''
-    ? safeRead(() => new URL(raw.slice(0, MAX_URL), RELATIVE_BASE), undefined)
-    : undefined;
 }
 
 function urlPath(raw: unknown): string | undefined {
@@ -280,7 +292,7 @@ const CONTEXT_RULES: Record<keyof LogContext, Rule> = {
       ? v.toUpperCase()
       : undefined,
   status: (v) => (isHttpStatus(v) ? v : undefined),
-  code: (v) => (isRegisteredCode(v) ? v : UNREGISTERED),
+  errorCode: (v) => (isRegisteredCode(v) ? v : UNREGISTERED),
   durationMs: (v) =>
     typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined,
   requestId: (v) => (typeof v === 'string' && UUID.test(v) ? v : undefined),
@@ -506,7 +518,7 @@ function stackFrames(
 }
 
 interface HttpFields {
-  code?: string;
+  errorCode?: string;
   status?: number;
   method?: string;
   path?: string;
@@ -594,7 +606,7 @@ function readSnapshot(value: object): Readonly<Snapshot> {
 function httpFields(snapshot: Readonly<Snapshot>): HttpFields {
   const fields: HttpFields = {};
   if (typeof snapshot.code === 'string' && isRegisteredCode(snapshot.code)) {
-    fields.code = snapshot.code;
+    fields.errorCode = snapshot.code;
   }
   if (snapshot.status !== undefined) {
     fields.status = snapshot.status;
@@ -699,7 +711,8 @@ function cleanRecord(
   }
   if (isHttp) {
     const fields = httpFields(snapshot);
-    Object.assign(record, fields);
+    const { errorCode: _, ...request } = fields;
+    Object.assign(record, request);
     walk.http.set(record, fields);
   }
   if (isError) {
@@ -745,6 +758,7 @@ interface ErrorEntry extends Entry {
   context: Record<string, string | number>;
   tags: Record<string, string>;
   http?: HttpSummary;
+  registeredRoute: boolean;
   expected: boolean;
 }
 
@@ -791,6 +805,7 @@ function errorEntry(
   const expected = read('expected');
   const snapshot = record && walk.snapshots.get(record);
   return {
+    registeredRoute: !!snapshot && isRegisteredUrl(snapshot.url),
     expected:
       expected === 'auto'
         ? !!snapshot && safeRead(() => classifySnapshot(snapshot), false)
@@ -949,8 +964,10 @@ function report(entry: ErrorEntry): void {
     return;
   }
   const { http } = entry;
+  const { requestId: _tag, ...callerTags } = entry.tags;
+  const { requestId: _extra, ...context } = entry.context;
   const tags: Record<string, string> = {
-    ...entry.tags,
+    ...callerTags,
     ...(http?.status === undefined
       ? {}
       : { 'http.status': String(http.status) }),
@@ -958,7 +975,7 @@ function report(entry: ErrorEntry): void {
     ...(http?.path ? { 'http.path': http.path } : {}),
   };
   const extra: Record<string, unknown> = {
-    ...entry.context,
+    ...context,
     logMessage: entry.message,
     ...(entry.details === undefined ? {} : { details: entry.details }),
   };
@@ -1008,12 +1025,11 @@ function maybeReportExpectedOutage(entry: ErrorEntry): void {
   if (!(http && sentryClientAvailable())) {
     return;
   }
-  const network = http.code === 'ERR_NETWORK';
+  const network = http.errorCode === 'ERR_NETWORK';
   const unauthorised =
     http.status === 401 &&
-    !!http.path &&
-    isRegisteredRoute(http.path) &&
-    !AUTH_PATH.test(http.path);
+    entry.registeredRoute &&
+    !AUTH_PATH.test(http.path ?? '');
   if (!(network || unauthorised)) {
     return;
   }

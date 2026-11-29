@@ -10,6 +10,7 @@ import {
   type LogContext,
   logger,
 } from './logger';
+import { beforeSend } from './sentry-scrub';
 
 vi.mock('@sentry/nextjs', () => ({
   captureException: vi.fn(),
@@ -231,6 +232,11 @@ describe('caller context: only allow-listed keys and shapes pass', () => {
     const { logMessage: _, ...rest } = extra;
     return rest;
   };
+  const consoleContext = (context: unknown) => {
+    spies.warn.mockClear();
+    logger.warn('Failed to fetch kids', context as LogContext);
+    return spies.warn.mock.calls[0].at(-1);
+  };
 
   it('keeps every allow-listed key with a valid value', () => {
     expect(
@@ -238,7 +244,7 @@ describe('caller context: only allow-listed keys and shapes pass', () => {
         route: '/api/v1/stories/9f1c2d3e/audio?token=Kq7Lm#t=Kq7Lm',
         method: 'post',
         status: 503,
-        code: 'ERR_NETWORK',
+        errorCode: 'ERR_NETWORK',
         durationMs: 1250.5,
         requestId: '9f1c2d3e-aaaa-4bbb-8ccc-1234567890ab',
         attempt: 2,
@@ -247,12 +253,44 @@ describe('caller context: only allow-listed keys and shapes pass', () => {
       route: '/api/v1/stories/:id/audio',
       method: 'POST',
       status: 503,
-      code: 'ERR_NETWORK',
+      errorCode: 'ERR_NETWORK',
       durationMs: 1250.5,
-      requestId: '9f1c2d3e-aaaa-4bbb-8ccc-1234567890ab',
       attempt: 2,
     });
   });
+
+  it('applies the URL budget before looking at the text', () => {
+    expect(extraFor({ route: `${' '.repeat(4_000)}/kids/7` })).toEqual({
+      route: '[REDACTED]',
+    });
+  });
+
+  it('keeps a valid requestId on the console only', () => {
+    const requestId = '9f1c2d3e-aaaa-4bbb-8ccc-1234567890ab';
+    expect(consoleContext({ requestId })).toEqual({ requestId });
+    expect(extraFor({ requestId })).toEqual({});
+    logger.error('Failed to fetch kids', undefined, { tags: { requestId } });
+    expect(
+      (sentry.captureMessage.mock.calls.at(-1)?.[1] as Hint | undefined)?.tags
+    ).toEqual({});
+  });
+
+  it.each([
+    'Kq7Lm',
+    true,
+    BigInt(1),
+    Symbol('x'),
+    null,
+    undefined,
+    new String('9f1c2d3e-aaaa-4bbb-8ccc-1234567890ab'),
+  ])(
+    'replaces the requestId %s with [REDACTED] on the console',
+    (requestId) => {
+      expect(consoleContext({ requestId })).toEqual({
+        requestId: '[REDACTED]',
+      });
+    }
+  );
 
   const PRIMITIVES: [string, unknown][] = [
     ['an unregistered string', 'RECOVERY_CODE'],
@@ -275,7 +313,6 @@ describe('caller context: only allow-listed keys and shapes pass', () => {
     method: 'GET',
     status: 500,
     durationMs: 12,
-    requestId: '9f1c2d3e-aaaa-4bbb-8ccc-1234567890ab',
     attempt: 2,
   };
   it.each(
@@ -291,7 +328,9 @@ describe('caller context: only allow-listed keys and shapes pass', () => {
   it.each(PRIMITIVES)(
     'marks %s as an unregistered context code',
     (_n, code) => {
-      expect(extraFor({ code })).toEqual({ code: '[unregistered]' });
+      expect(extraFor({ errorCode: code })).toEqual({
+        errorCode: '[unregistered]',
+      });
     }
   );
 
@@ -311,7 +350,7 @@ describe('caller context: only allow-listed keys and shapes pass', () => {
   it.each(['STORY_LIMIT_EXCEEDED', 'ERR_NETWORK', 403])(
     'keeps the registered code %s in context and on a thrown value',
     (code) => {
-      expect(extraFor({ code })).toEqual({ code });
+      expect(extraFor({ errorCode: code })).toEqual({ errorCode: code });
       logger.error(
         'Failed to fetch kids',
         Object.assign(new Error('x'), { code })
@@ -321,20 +360,24 @@ describe('caller context: only allow-listed keys and shapes pass', () => {
   );
 
   it('keeps a registered application code and a numeric code', () => {
-    expect(extraFor({ code: 'STORY_LIMIT_EXCEEDED' })).toEqual({
-      code: 'STORY_LIMIT_EXCEEDED',
+    expect(extraFor({ errorCode: 'STORY_LIMIT_EXCEEDED' })).toEqual({
+      errorCode: 'STORY_LIMIT_EXCEEDED',
     });
-    expect(extraFor({ code: 403 })).toEqual({ code: 403 });
+    expect(extraFor({ errorCode: 403 })).toEqual({ errorCode: 403 });
   });
 
   it.each(['RECOVERY_CODE', 'QUOTA_EXCEEDED', 'Kq7Lm-secret', 'TOKEN_Kq7Lm'])(
     'marks an unregistered string code: %s',
     (code) => {
-      expect(extraFor({ code })).toEqual({ code: '[unregistered]' });
+      expect(extraFor({ errorCode: code })).toEqual({
+        errorCode: '[unregistered]',
+      });
       sentry.captureMessage.mockClear();
-      logger.error('Failed to fetch kids', undefined, { tags: { code } });
+      logger.error('Failed to fetch kids', undefined, {
+        tags: { errorCode: code },
+      });
       expect((sentry.captureMessage.mock.calls[0][1] as Hint).tags).toEqual({
-        code: '[unregistered]',
+        errorCode: '[unregistered]',
       });
     }
   );
@@ -347,7 +390,6 @@ describe('caller context: only allow-listed keys and shapes pass', () => {
     ['attempt', 123456],
     ['durationMs', -1],
     ['durationMs', Number.NaN],
-    ['requestId', 'Kq7Lm'],
     ['attempt', 1.5],
     ['attempt', { nested: 'Kq7Lm' }],
   ])('replaces an invalid %s value with [REDACTED]: %j', (key, value) => {
@@ -421,7 +463,7 @@ describe('boxed primitives are not strings', () => {
         context: {
           route: boxed,
           status: new Number(500),
-          code: new String('ERR_NETWORK'),
+          errorCode: new String('ERR_NETWORK'),
           attempt: new Boolean(true),
         } as never,
         tags: { route: boxed } as never,
@@ -436,7 +478,7 @@ describe('boxed primitives are not strings', () => {
     expect(hint.extra).toEqual({
       route: '[REDACTED]',
       status: '[REDACTED]',
-      code: '[unregistered]',
+      errorCode: '[unregistered]',
       attempt: '[REDACTED]',
       logMessage: '[unlisted message]',
       details: {},
@@ -598,7 +640,7 @@ describe('thrown values: only allow-listed structure', () => {
       status: 400,
       method: 'GET',
       path: '/auth/kids',
-      code: 'ERR_BAD_REQUEST',
+      errorCode: 'ERR_BAD_REQUEST',
     });
     expect(fieldsMatching(sinks(), /Kq7Lm|123456/)).toEqual([]);
   });
@@ -1460,6 +1502,21 @@ describe('expected failures', () => {
     expect(sentry.captureMessage).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ['empty segments', `/auth/kids${'/'.repeat(19)}unregistered`],
+    ['length', `/kids/${'a'.repeat(4_000)}/unregistered`],
+  ])('sends no 401 outage event for a path clipped by %s', (_name, url) => {
+    logger.error('Failed to fetch kids', makeAxiosError(401, url), {
+      expected: true,
+    });
+    expect(sentry.addBreadcrumb).toHaveBeenCalledOnce();
+    expect(sentry.captureMessage).not.toHaveBeenCalled();
+    logger.error('Failed to fetch kids', makeAxiosError(401, '/auth/kids'), {
+      expected: true,
+    });
+    expect(sentry.captureMessage).toHaveBeenCalledOnce();
+  });
+
   it('still sends a network outage event when the endpoint is missing', () => {
     const error = networkError();
     if (error.config) {
@@ -1983,7 +2040,7 @@ describe('property: no secret in a caller value reaches any sink', () => {
     const context = {
       route: text,
       method: text,
-      code: text,
+      errorCode: text,
       requestId: text,
       status: text,
       note: text,
@@ -2035,9 +2092,11 @@ describe('property: no secret in a caller value reaches any sink', () => {
       `${fn}@${APP}/_next/static/chunks/${enc}.js:7:8`,
       `    at ${fn} (${APP}/_next/static/chunks/safe.js:9:9)`,
     ].join('\n');
-    sentry.captureException.mockClear();
     logger.error('Failed to fetch kids', framed);
-    expect(exception().stack).toBe(
+    expect(
+      (sentry.captureException.mock.calls.at(-1)?.[0] as Error | undefined)
+        ?.stack
+    ).toBe(
       [
         'Error: [omitted]',
         '    at [external]:1:2',
@@ -2060,4 +2119,95 @@ describe('property: no secret in a caller value reaches any sink', () => {
       }
     });
   }
+});
+
+describe('what Sentry receives after beforeSend', () => {
+  const requestId = '9f1c2d3e-aaaa-4bbb-8ccc-1234567890ab';
+  const context: LogContext = {
+    route: '/kids/7?token=Kq7Lm',
+    method: 'get',
+    status: 400,
+    errorCode: 'ERR_BAD_REQUEST',
+    durationMs: 12,
+    requestId,
+    attempt: 1,
+  };
+  const sent = (hint: Hint, message?: string) =>
+    beforeSend(
+      {
+        type: undefined,
+        message,
+        level: 'error',
+        tags: hint.tags,
+        extra: hint.extra,
+        contexts: hint.contexts,
+        fingerprint: hint.fingerprint,
+      } as never,
+      {}
+    ) as unknown as Hint;
+
+  it('keeps exactly the allowed context, tags and HTTP summary', () => {
+    logger.error('Failed to fetch kids', makeAxiosError(400, '/kids/7'), {
+      context,
+      tags: { errorCode: 'STORY_LIMIT_EXCEEDED', requestId },
+    });
+    const event = sent(exceptionHint());
+    expect(event.extra).toEqual({
+      route: '/kids/:id',
+      method: 'GET',
+      status: 400,
+      errorCode: 'ERR_BAD_REQUEST',
+      durationMs: 12,
+      attempt: 1,
+      logMessage: 'Failed to fetch kids',
+    });
+    expect(event.tags).toEqual({
+      errorCode: 'STORY_LIMIT_EXCEEDED',
+      'http.status': '400',
+      'http.method': 'GET',
+      'http.path': '/kids/:id',
+    });
+    expect(event.contexts).toEqual({
+      http_error: {
+        name: 'AxiosError',
+        message: 'Request failed with status code 400',
+        errorCode: 'ERR_BAD_RESPONSE',
+        status: 400,
+        method: 'GET',
+        path: '/kids/:id',
+      },
+    });
+    expect(event.fingerprint).toEqual([
+      'AxiosError',
+      'Request failed with status code 400',
+      'GET',
+      '/kids/:id',
+      '400',
+    ]);
+  });
+
+  it('keeps the outage event fields', () => {
+    logger.error('Failed to fetch kids', makeAxiosError(401, '/kids/7'), {
+      expected: true,
+      context,
+    });
+    const [message, hint] = sentry.captureMessage.mock.calls[0] as [
+      string,
+      Hint,
+    ];
+    const event = sent(hint, message);
+    expect(event.tags).toEqual({
+      'http.method': 'GET',
+      'http.path': '/kids/:id',
+      'http.status': '401',
+      expected: 'true',
+    });
+    expect(event.extra).toEqual({ logMessage: 'Failed to fetch kids' });
+    expect(event.fingerprint).toEqual([
+      'expected-failure',
+      '401',
+      'GET',
+      '/kids/:id',
+    ]);
+  });
 });

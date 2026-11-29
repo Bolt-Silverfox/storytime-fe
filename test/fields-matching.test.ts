@@ -132,6 +132,14 @@ describe('fieldsMatching', () => {
     expect(fieldsMatching(error, 'marker')).toContain('$.message');
   });
 
+  it('scans custom properties on a function, but not its built-in ones', () => {
+    const callable = Object.assign(() => undefined, { detail: 'marker' });
+    expect(fieldsMatching({ nested: callable }, 'marker')).toEqual([
+      '$.nested.detail',
+    ]);
+    expect(fieldsMatching({ nested: callable }, 'length')).toEqual([]);
+  });
+
   it('checks symbol keys and values held under them', () => {
     const value = { [Symbol('marker')]: 1, [Symbol('k')]: 'marker' };
     expect(fieldsMatching(value, 'marker')).toEqual([

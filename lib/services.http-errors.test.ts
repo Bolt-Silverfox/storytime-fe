@@ -135,6 +135,29 @@ describe.each(services)('%s errors', (_name, call, url, path) => {
     );
   });
 
+  it('treats a native XHR abort as expected while the browser is online, keeping the caller-facing message', async () => {
+    const aborted = httpError(url, undefined, {});
+    aborted.code = 'ECONNABORTED';
+    aborted.message = 'Request aborted';
+    get.mockRejectedValueOnce(aborted);
+    const err = (await caught(call)) as Record<string, unknown>;
+
+    expect(err.message).toBe('No response from server');
+    expect(isExpectedFailure(err)).toBe(true);
+    logger.error('Failed to fetch kids', err, { expected: 'auto' });
+    expect(sentry.captureException).not.toHaveBeenCalled();
+  });
+
+  it('keeps an online timeout on the error-reporting path', async () => {
+    const timedOut = httpError(url, undefined, {});
+    timedOut.code = 'ECONNABORTED';
+    timedOut.message = 'timeout of 1000ms exceeded';
+    get.mockRejectedValueOnce(timedOut);
+    const err = (await caught(call)) as Record<string, unknown>;
+
+    expect(isExpectedFailure(err)).toBe(false);
+  });
+
   it.each([
     ['ERR_NETWORK', 'Network Error'],
     ['ECONNABORTED', 'timeout of 1000ms exceeded'],

@@ -1274,6 +1274,16 @@ describe('property: the V8 stack grammar', () => {
     );
   });
 
+  it('does not take a frame-shaped, oversized message under an empty name as a frame', () => {
+    const fake = `    at evil (${APP}/_next/static/chunks/fake.js:1:1)`;
+    const err = Object.assign(new Error(`${fake}\n${'x'.repeat(5_000)}`), {
+      name: '',
+    });
+    err.stack = `${err.message}\n    at real (${APP}/_next/static/chunks/real.js:2:2)`;
+    logger.error('Failed to fetch kids', err);
+    expect(exception().stack).toBe('Error: [omitted]');
+  });
+
   it.each([
     ['counts reads', () => 'TypeError'],
     [
@@ -2029,6 +2039,59 @@ describe('expected failures', () => {
     send('options', urls[18], false);
     send('get', urls[0], true);
     expect(sentry.captureMessage).not.toHaveBeenCalled();
+  });
+
+  it('keeps an expired entry until the capture that needed its slot succeeds', () => {
+    vi.useFakeTimers();
+    const methods = [
+      'get',
+      'post',
+      'put',
+      'patch',
+      'delete',
+      'head',
+      'options',
+    ];
+    const urls = Array.from({ length: 19 }, (_, n) => `kids${'/x'.repeat(n)}`);
+    const combos = methods.flatMap((method) =>
+      urls.flatMap((url) =>
+        [true, false].map((first) => ({ method, url, first }))
+      )
+    );
+    const send = ({
+      method,
+      url,
+      first,
+    }: {
+      method: string;
+      url: string;
+      first: boolean;
+    }) => {
+      const error = networkError(first ? url : `stories/${url}`);
+      if (error.config) {
+        error.config.method = method;
+      }
+      logger.error('Failed to fetch kids', error, { expected: true });
+    };
+    const [expiring, ...others] = combos;
+    send(expiring);
+    vi.advanceTimersByTime(61_000);
+    for (const combo of others.slice(0, 199)) {
+      send(combo);
+    }
+    expect(sentry.captureMessage).toHaveBeenCalledTimes(200);
+    sentry.captureMessage.mockClear();
+    sentry.captureMessage.mockImplementationOnce(() => {
+      throw new Error('sdk down');
+    });
+
+    send(others[199]);
+    send(expiring);
+
+    expect(sentry.captureMessage).toHaveBeenLastCalledWith(
+      'Expected failure: network error GET /kids (report 2)',
+      expect.anything()
+    );
   });
 
   it('retries after a capture that threw', () => {

@@ -21,8 +21,11 @@ const toServiceError = (error: unknown, fallback: string) => {
         response: { status: error.response.status },
       };
     }
+    const nativeAbort =
+      error.code === 'ECONNABORTED' && error.message === 'Request aborted';
     return {
       ...http,
+      ...(nativeAbort ? { name: 'AbortError' } : {}),
       message: error.request ? 'No response from server' : error.message,
       status: null,
     };

@@ -59,10 +59,15 @@ export function fieldsMatching(value: unknown, callerNeedle: Needle): string[] {
       visit(String(node), path);
       return;
     }
-    if (!node || typeof node !== 'object' || seen.has(node)) {
+    if (
+      !node ||
+      (typeof node !== 'object' && typeof node !== 'function') ||
+      seen.has(node)
+    ) {
       return;
     }
     seen.add(node);
+    const callable = typeof node === 'function';
     const primitive = unbox(node);
     visit(primitive, path);
     const characters =
@@ -94,7 +99,11 @@ export function fieldsMatching(value: unknown, callerNeedle: Needle): string[] {
       }
     }
     for (const key of Reflect.ownKeys(node)) {
-      if (errorFields.includes(key as string) || characters(key)) {
+      if (
+        errorFields.includes(key as string) ||
+        characters(key) ||
+        (callable && !Object.getOwnPropertyDescriptor(node, key)?.enumerable)
+      ) {
         continue;
       }
       const label = `${path}.${String(key)}`;

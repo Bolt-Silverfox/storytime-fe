@@ -493,6 +493,14 @@ function stackFrame(line: string): string | undefined {
   return undefined;
 }
 
+function oversizedHeader(name: unknown, message: unknown): boolean {
+  return (
+    typeof name === 'string' &&
+    (message === undefined || typeof message === 'string') &&
+    name.length + (message?.length ?? 0) + 2 > MAX_HEADER
+  );
+}
+
 function headerEnd(stack: string, name: unknown, message: unknown): number {
   if (typeof name !== 'string') {
     return -1;
@@ -500,7 +508,7 @@ function headerEnd(stack: string, name: unknown, message: unknown): number {
   if (message !== undefined && typeof message !== 'string') {
     return -1;
   }
-  if (name.length + (message?.length ?? 0) + 2 > MAX_HEADER) {
+  if (oversizedHeader(name, message)) {
     return -1;
   }
   const expected = !message ? name : name ? `${name}: ${message}` : message;
@@ -518,6 +526,9 @@ function stackFrames(
   header: string
 ): string {
   const headerAt = headerEnd(stack, name, message);
+  if (headerAt === -1 && oversizedHeader(name, message)) {
+    return header;
+  }
   const headed = headerAt !== -1;
   const firstLine = stack.slice(0, MAX_FRAME_LINE + 1).split(/\r?\n/, 1)[0];
   if (!headed && stackFrame(firstLine) === undefined) {
@@ -1218,13 +1229,14 @@ function maybeReportExpectedOutage(entry: ErrorEntry): void {
   const last = lastOutageEvent.get(key);
   const cooling = (entry: { at: number }) =>
     now >= entry.at && now - entry.at < OUTAGE_EVENT_INTERVAL_MS;
+  const expired: string[] = [];
   if (last === undefined && lastOutageEvent.size >= MAX_OUTAGE_KEYS) {
-    for (const [stale, entry] of lastOutageEvent) {
+    for (const [candidate, entry] of lastOutageEvent) {
       if (!cooling(entry)) {
-        lastOutageEvent.delete(stale);
+        expired.push(candidate);
       }
     }
-    if (lastOutageEvent.size >= MAX_OUTAGE_KEYS) {
+    if (lastOutageEvent.size - expired.length >= MAX_OUTAGE_KEYS) {
       return;
     }
   }
@@ -1254,6 +1266,9 @@ function maybeReportExpectedOutage(entry: ErrorEntry): void {
       extra: { logMessage: entry.message },
     }
   );
+  for (const candidate of expired) {
+    lastOutageEvent.delete(candidate);
+  }
   lastOutageEvent.delete(key);
   lastOutageEvent.set(key, { at: now, reports });
 }

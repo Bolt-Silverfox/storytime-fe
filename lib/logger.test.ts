@@ -1994,7 +1994,24 @@ describe('expected failures', () => {
 
     expect(fieldsMatching(sinks(), '482913')).toEqual([]);
     expect(fieldsMatching(sinks(), 'timeout of')).toEqual([]);
+    expect(sentry.captureMessage.mock.calls[0][1]).toMatchObject({
+      contexts: { http_error: { message: '[omitted]' } },
+    });
     expect(exception().message).toBe('Request timed out');
+  });
+
+  it('does not convert an object-valued error name to text before reading the stack', () => {
+    const convert = vi.fn(() => 'Injected');
+    const error = new Error('boom');
+    Object.defineProperty(error, 'name', {
+      value: { toString: convert },
+      configurable: true,
+      writable: true,
+    });
+
+    logger.error('Failed to fetch kids', error);
+
+    expect(convert).not.toHaveBeenCalled();
   });
 
   it('selects the failure status before reading diagnostic numbers that a getter could change', () => {

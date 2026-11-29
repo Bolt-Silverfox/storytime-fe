@@ -359,15 +359,19 @@ const LIBRARY_MESSAGES = [
   /^NetworkError when attempting to fetch resource\.$/,
   /^(?:The user aborted a request|The operation was aborted|signal is aborted without reason)\.?$/,
 ];
-const libraryMessage = (text: string): string => {
-  if (text.length > 120) {
-    return OMITTED;
-  }
-  if (TIMEOUT_MESSAGE.test(text)) {
-    return TIMED_OUT;
-  }
-  return LIBRARY_MESSAGES.some((re) => re.test(text)) ? text : OMITTED;
-};
+const libraryMessage = (text: string): string =>
+  text.length <= 120 && LIBRARY_MESSAGES.some((re) => re.test(text))
+    ? text
+    : OMITTED;
+
+const CLIENT_TIMEOUT_CODES = new Set(['ECONNABORTED', 'ETIMEDOUT']);
+const isClientTimeout = (snapshot: Readonly<Snapshot>, text: string) =>
+  snapshot.isHttp &&
+  snapshot.status === undefined &&
+  isShort(snapshot.code) &&
+  CLIENT_TIMEOUT_CODES.has(snapshot.code) &&
+  text.length <= 120 &&
+  TIMEOUT_MESSAGE.test(text);
 
 const ERROR_NAMES = new Set([
   'Error',
@@ -718,13 +722,16 @@ function readSnapshot(value: object): Readonly<Snapshot> {
   const messageIsData = isDataProperty(value, 'message');
   const message = safeRead(() => source.message, THREW);
   const { members, memberCount } = readMembers(source);
+  const textFields =
+    (typeof name === 'string' || name === undefined) &&
+    (typeof message === 'string' || message === undefined);
   return Object.freeze({
     isError,
     isHttp,
     name,
     message,
     stack:
-      isError && isData && messageIsData
+      isError && isData && messageIsData && textFields
         ? safeRead(() => source.stack, undefined)
         : undefined,
     code,
@@ -816,6 +823,11 @@ function cleanRecord(
       snapshot.status === undefined
         ? UNLISTED
         : `Request failed with status code ${snapshot.status}`;
+  } else if (
+    typeof message === 'string' &&
+    isClientTimeout(snapshot, message)
+  ) {
+    record.message = TIMED_OUT;
   } else if (typeof message === 'string') {
     record.message = libraryMessage(message);
   } else if (isError || message === THREW) {

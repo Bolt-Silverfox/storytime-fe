@@ -159,7 +159,7 @@ function longestRoute(
   }
   const branches: [RouteNode | undefined, string][] = [
     [node.fixed.get(words[at]), words[at]],
-    [node.param, ':id'],
+    [words[at] === '' ? undefined : node.param, ':id'],
   ];
   for (const [next, shown] of branches) {
     const rest = next && longestRoute(next, words, at + 1);
@@ -173,16 +173,18 @@ function longestRoute(
 const MAX_SEGMENTS = 20;
 const MAX_URL = 4_000;
 const RELATIVE_BASE = 'http://relative.invalid';
+const RELATIVE_ORIGIN = new URL(RELATIVE_BASE).origin;
+const HAS_SCHEME = /^[a-z][a-z\d+.-]*:/i;
 
 const decodeSegment = (seg: string) =>
   safeRead(() => decodeURIComponent(seg), ':id');
 
 /** Words stay readable only within the longest known route the path starts with; every other segment becomes ":id". */
 function routeWords(pathname: string): { prefix: string[]; rest: string[] } {
-  const words = pathname
+  const path = pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
+  const words = path
     .split('/', MAX_SEGMENTS + 1)
-    .filter((seg) => seg !== '')
-    .slice(0, MAX_SEGMENTS)
+    .slice(1)
     .map(decodeSegment);
   const prefix = words[0] === 'api' && words[1] === 'v1' ? ['api', 'v1'] : [];
   return { prefix, rest: words.slice(prefix.length) };
@@ -191,7 +193,7 @@ function routeWords(pathname: string): { prefix: string[]; rest: string[] } {
 function normalisePath(pathname: string): string {
   const { prefix, rest } = routeWords(pathname);
   const route = longestRoute(ROUTE_TREE, rest, 0) ?? [];
-  const shown = rest.map((_, i) => route[i] ?? ':id');
+  const shown = rest.map((word, i) => route[i] ?? (word && ':id'));
   return `/${[...prefix, ...shown].join('/')}`;
 }
 
@@ -210,7 +212,11 @@ function isRegisteredUrl(raw: unknown): boolean {
     return false;
   }
   const url = parseUrl(raw);
-  if (!url || url.pathname.split('/').length > MAX_SEGMENTS + 1) {
+  if (
+    !url ||
+    (!HAS_SCHEME.test(raw) && url.origin !== RELATIVE_ORIGIN) ||
+    url.pathname.split('/').length > MAX_SEGMENTS + 1
+  ) {
     return false;
   }
   const { rest } = routeWords(url.pathname);
@@ -471,7 +477,12 @@ function stackFrame(line: string): string | undefined {
   const gecko = GECKO_FRAME.exec(line);
   if (gecko) {
     const location = frameLocation(gecko[2]);
-    return location === undefined ? undefined : `@${location}`;
+    if (location === undefined) {
+      return undefined;
+    }
+    return /^https?:\/\//.test(location)
+      ? `@${location}`
+      : `    at ${location}`;
   }
   return undefined;
 }
@@ -540,28 +551,34 @@ interface Snapshot {
   numbers: Partial<Record<keyof typeof NUMERIC_FIELDS, number>>;
   cause: unknown;
   members: typeof THREW | unknown[] | undefined;
+  memberCount?: number;
   method: unknown;
   url: unknown;
 }
 
-function readMembers(source: Record<string, unknown>): Snapshot['members'] {
+function readMembers(
+  source: Record<string, unknown>
+): Pick<Snapshot, 'members' | 'memberCount'> {
   const errors = safeRead(() => source.errors, THREW);
   const isArray = safeRead(() => Array.isArray(errors), THREW);
   if (errors === THREW || isArray === THREW) {
-    return THREW;
+    return { members: THREW };
   }
   if (!isArray) {
-    return undefined;
+    return { members: undefined };
   }
   const list = errors as unknown[];
   const length = safeRead(() => list.length, undefined);
   if (!(Number.isInteger(length) && (length as number) >= 0)) {
-    return THREW;
+    return { members: THREW };
   }
-  return Array.from(
-    { length: Math.min(length as number, MAX_RECORDS) },
-    (_, i) => safeRead(() => list[i], undefined)
-  );
+  return {
+    members: Array.from(
+      { length: Math.min(length as number, MAX_RECORDS) },
+      (_, i) => safeRead(() => list[i], undefined)
+    ),
+    memberCount: Math.min(length as number, MAX_MEMBER_COUNT),
+  };
 }
 
 const PLATFORM_NAME_GETTER = safeRead(
@@ -571,6 +588,27 @@ const PLATFORM_NAME_GETTER = safeRead(
       : undefined,
   undefined
 );
+
+const MAX_MEMBER_COUNT = 1_000_000;
+
+function isDataProperty(value: object, key: string): boolean {
+  let node: object | null = value;
+  for (let hops = 0; node && hops < 32; hops++) {
+    const owner: object = node;
+    const desc = safeRead(
+      () => Object.getOwnPropertyDescriptor(owner, key),
+      THREW
+    );
+    if (desc === THREW) {
+      return false;
+    }
+    if (desc) {
+      return 'value' in desc;
+    }
+    node = safeRead(() => Object.getPrototypeOf(owner) as object | null, null);
+  }
+  return node === null;
+}
 
 function readName(value: object): { name: unknown; isData: boolean } {
   let node: object | null = value;
@@ -613,8 +651,6 @@ function readSnapshot(value: object): Readonly<Snapshot> {
       numbers[key] = prop;
     }
   }
-  const status = safeRead(() => source.status, undefined);
-  const statusCode = safeRead(() => source.statusCode, undefined);
   const response = safeRead(() => source.response, undefined);
   const nested =
     response && typeof response === 'object'
@@ -625,19 +661,33 @@ function readSnapshot(value: object): Readonly<Snapshot> {
     config && typeof config === 'object'
       ? (config as { url?: unknown; method?: unknown })
       : undefined;
+  const status = [
+    () => nested,
+    () => safeRead(() => source.status, undefined),
+    () => safeRead(() => source.statusCode, undefined),
+  ].reduce<unknown>(
+    (found, next) => (isHttpStatus(found) ? found : next()),
+    undefined
+  );
   const { name, isData } = readName(value);
+  const messageIsData = isDataProperty(value, 'message');
+  const message = safeRead(() => source.message, THREW);
+  const { members, memberCount } = readMembers(source);
   return Object.freeze({
     isError,
     isHttp,
     name,
-    message: safeRead(() => source.message, THREW),
+    message,
     stack:
-      isError && isData ? safeRead(() => source.stack, undefined) : undefined,
+      isError && isData && messageIsData
+        ? safeRead(() => source.stack, undefined)
+        : undefined,
     code: safeRead(() => source.code, undefined),
-    status: [nested, status, statusCode].find(isHttpStatus),
+    status: isHttpStatus(status) ? status : undefined,
     numbers,
     cause: safeRead(() => source.cause, THREW),
-    members: readMembers(source),
+    members,
+    memberCount,
     method: request && safeRead(() => request.method, undefined),
     url: request && safeRead(() => request.url, undefined),
   });
@@ -745,6 +795,7 @@ function cleanRecord(
   if (members === THREW) {
     record.errors = UNREADABLE;
   } else if (members !== undefined) {
+    record.members = snapshot.memberCount;
     record.errors = members.map((member) =>
       cleanThrown(member, depth + 1, walk)
     );
@@ -825,7 +876,9 @@ function flatRecord(thrown: Thrown | undefined): unknown {
   const flat: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(thrown)) {
     if (key === 'errors') {
-      flat.errorCount = Array.isArray(value) ? value.length : value;
+      flat.sampled = Array.isArray(value)
+        ? value.filter((member) => member !== TRUNCATED).length
+        : value;
     } else if (
       key !== 'stack' &&
       (value === null || typeof value !== 'object')
@@ -991,15 +1044,47 @@ const COLOURS: Record<LogLevel, { css: string; ansi: string }> = {
 };
 const ANSI_RESET = '\u001b[0m';
 
-let emittingToConsole = false;
+const consoleCalls: unknown[][] = [];
 
 /**
- * True while the logger itself is writing to the console. Sentry's console
- * integration would turn that write into a second breadcrumb duplicating the
- * logger's own; instrumentation-client.ts drops those via `beforeBreadcrumb`.
+ * True when `args` are the exact arguments of a console write the logger has
+ * in flight. Sentry's console integration would turn that write into a second
+ * breadcrumb duplicating the logger's own; instrumentation-client.ts drops
+ * those via `beforeBreadcrumb`.
  */
-export function isLoggerConsoleEmit(): boolean {
-  return emittingToConsole;
+export function isLoggerConsoleCall(args: unknown): boolean {
+  return (
+    Array.isArray(args) &&
+    consoleCalls.some(
+      (call) =>
+        call.length === args.length &&
+        call.every((arg, i) => Object.is(arg, args[i]))
+    )
+  );
+}
+
+function consoleArgs(
+  env: string,
+  level: LogLevel,
+  label: string,
+  entry: Entry
+): unknown[] {
+  if (env === 'production') {
+    return [`${label} ${entry.message}`, ...entry.data];
+  }
+  const time = new Date().toISOString().slice(11, 23);
+  if (typeof window !== 'undefined') {
+    return [
+      `%c${time} ${label}%c ${entry.message}`,
+      COLOURS[level].css,
+      '',
+      ...entry.data,
+    ];
+  }
+  return [
+    `${COLOURS[level].ansi}${time} ${label}${ANSI_RESET} ${entry.message}`,
+    ...entry.data,
+  ];
 }
 
 function writeConsole(level: LogLevel, entry: Entry): void {
@@ -1010,31 +1095,13 @@ function writeConsole(level: LogLevel, entry: Entry): void {
   if (env === 'production' && (level === 'debug' || level === 'info')) {
     return;
   }
-  const out = console[level];
   const label = `[${level.toUpperCase()}]`;
-  const outer = emittingToConsole;
-  emittingToConsole = true;
+  const args = consoleArgs(env, level, label, entry);
+  consoleCalls.push(args);
   try {
-    if (env === 'production') {
-      out(`${label} ${entry.message}`, ...entry.data);
-      return;
-    }
-    const time = new Date().toISOString().slice(11, 23);
-    if (typeof window !== 'undefined') {
-      out(
-        `%c${time} ${label}%c ${entry.message}`,
-        COLOURS[level].css,
-        '',
-        ...entry.data
-      );
-    } else {
-      out(
-        `${COLOURS[level].ansi}${time} ${label}${ANSI_RESET} ${entry.message}`,
-        ...entry.data
-      );
-    }
+    console[level](...args);
   } finally {
-    emittingToConsole = outer;
+    consoleCalls.splice(consoleCalls.lastIndexOf(args), 1);
   }
 }
 

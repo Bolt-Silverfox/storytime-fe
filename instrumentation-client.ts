@@ -1,5 +1,5 @@
 import * as Sentry from '@sentry/nextjs';
-import { isLoggerConsoleEmit } from '@/lib/logger';
+import { isLoggerConsoleCall } from '@/lib/logger';
 import { beforeSend, beforeSendTransaction } from '@/lib/sentry-scrub';
 
 // Client-side-only Sentry. We deliberately do NOT add the server/edge
@@ -23,9 +23,9 @@ Sentry.init({
   beforeSendTransaction,
   // The logger records its own breadcrumb for warn/error; drop the duplicate
   // that Sentry's console integration would add for the logger's console write.
-  // Console breadcrumbs from raw console.* calls are untouched.
-  beforeBreadcrumb: (breadcrumb) =>
-    breadcrumb.category === 'console' && isLoggerConsoleEmit()
+  // Matched by the exact console arguments, so raw console.* calls are kept.
+  beforeBreadcrumb: (breadcrumb, hint) =>
+    breadcrumb.category === 'console' && isLoggerConsoleCall(hint?.input)
       ? null
       : breadcrumb,
 });

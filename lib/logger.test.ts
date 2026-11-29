@@ -1,3 +1,4 @@
+import { defaultStackParser } from '@sentry/browser';
 import * as Sentry from '@sentry/nextjs';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -5,7 +6,7 @@ import { fieldsMatching } from '@/test/fields-matching';
 import {
   configureLogger,
   isExpectedFailure,
-  isLoggerConsoleEmit,
+  isLoggerConsoleCall,
   LOG_MESSAGES,
   type LogContext,
   logger,
@@ -865,7 +866,6 @@ describe('hostile errors never stop reporting', () => {
       logger.error('Failed to fetch kids', new Error('e'))
     ).not.toThrow();
     expect(sentry.captureException).toHaveBeenCalledOnce();
-    expect(isLoggerConsoleEmit()).toBe(false);
   });
 
   it('does not throw when Sentry has no client', () => {
@@ -1179,10 +1179,34 @@ describe('property: the V8 stack grammar', () => {
       [
         `@${asset('a', '1:2')}`,
         `@${asset('b', '3:4')}`,
-        '@[external]:5:6',
+        '    at [external]:5:6',
       ].join('\n')
     );
     expect(fieldsMatching(sinks(), 'Kq7Lm')).toEqual([]);
+  });
+
+  it("leaves every sanitized frame parseable by Sentry's stack parser", () => {
+    const err = new Error('x');
+    err.stack = [
+      `load@${asset('a', '1:2')}`,
+      'load@https://evil.example/Kq7Lm.js:3:4',
+      'load@/home/kq7lm/Ada-Lovelace.js:5:6',
+      'load@webpack-internal:///./lib/w.ts:7:8',
+      'global code@https://evil.example/x.js:9:10',
+      'forEach@[native code]',
+      `    at a (${asset('b', '11:12')})`,
+      '    at b (/home/kq7lm/x.ts:13:14)',
+      '    at async c (https://evil.example/y.js:15:16)',
+    ].join('\n');
+    logger.error('Failed to fetch kids', err);
+    const stack = exception().stack as string;
+    const lines = stack.split('\n');
+    expect(lines).toHaveLength(9);
+    const frames = defaultStackParser(stack);
+    expect(frames).toHaveLength(9);
+    expect(
+      frames.filter((f) => f.filename !== '[native code]').map((f) => f.lineno)
+    ).toEqual([15, 13, 11, 9, 7, 5, 3, 1]);
   });
 
   it('drops function names from V8 and Gecko frames', () => {
@@ -1336,7 +1360,7 @@ describe('property: the V8 stack grammar', () => {
     ).toBe('Error: [omitted]');
   });
 
-  it('keeps only the header when the message cannot be read', () => {
+  it('drops the stack when the message getter throws', () => {
     const err = new Error('x');
     err.stack = 'Error: x\n    at Kq7Lm (evil.js:1:1)\n    at a (x.ts:1:1)';
     Object.defineProperty(err, 'message', {
@@ -1345,7 +1369,8 @@ describe('property: the V8 stack grammar', () => {
       },
     });
     logger.error('Failed to fetch kids', err);
-    expect(exception().stack).toBe('Error: [unreadable]');
+    expect(exception().message).toBe('[unreadable]');
+    expect(exception()).not.toHaveProperty('stack');
     expect(fieldsMatching(sinks(), 'Kq7Lm')).toEqual([]);
   });
 });
@@ -1627,6 +1652,44 @@ describe('expected failures', () => {
     expect(sentry.captureMessage).toHaveBeenCalledOnce();
   });
 
+  it.each(['/auth//kids', '//auth/kids', '/kids//7', '/auth/kids//'])(
+    'sends no 401 outage event for %s, whose empty segments are significant',
+    (url) => {
+      logger.error('Failed to fetch kids', makeAxiosError(401, url), {
+        expected: true,
+      });
+      expect(sentry.addBreadcrumb).toHaveBeenCalledOnce();
+      expect(sentry.captureMessage).not.toHaveBeenCalled();
+    }
+  );
+
+  it('classifies a relative 401 URL in browsers without URL.canParse', () => {
+    const original = Object.getOwnPropertyDescriptor(URL, 'canParse');
+    Object.defineProperty(URL, 'canParse', {
+      value: undefined,
+      configurable: true,
+    });
+    try {
+      logger.error('Failed to fetch kids', makeAxiosError(401, '/auth/kids'), {
+        expected: true,
+      });
+    } finally {
+      if (original) {
+        Object.defineProperty(URL, 'canParse', original);
+      } else {
+        Reflect.deleteProperty(URL, 'canParse');
+      }
+    }
+    expect(sentry.captureMessage).toHaveBeenCalledOnce();
+  });
+
+  it('treats one trailing slash as the same registered route', () => {
+    logger.error('Failed to fetch kids', makeAxiosError(401, '/auth/kids/'), {
+      expected: true,
+    });
+    expect(sentry.captureMessage).toHaveBeenCalledOnce();
+  });
+
   it('still sends a network outage event when the endpoint is missing', () => {
     const error = networkError();
     if (error.config) {
@@ -1686,36 +1749,109 @@ describe('expected failures', () => {
     ).toEqual({});
   });
 
-  it('reads every property of a thrown value at most once', () => {
-    const reads = new Map<string, number>();
-    const counted = <T extends object>(label: string, target: T): T =>
-      new Proxy(target, {
-        get(obj, key, receiver) {
-          const name = `${label}.${String(key)}`;
-          reads.set(name, (reads.get(name) ?? 0) + 1);
-          return Reflect.get(obj, key, receiver);
-        },
-      });
-    const err = counted(
-      'error',
-      Object.assign(new Error('Network Error'), {
+  it.each([
+    ['counts', () => 500],
+    [
+      'throws',
+      () => {
+        throw new Error('Kq7Lm');
+      },
+    ],
+  ])(
+    'does not read a fallback status getter that %s when the nested status is valid',
+    (_n, get) => {
+      let reads = 0;
+      const err = Object.assign(new Error('Request failed'), {
         isAxiosError: true,
-        name: 'AxiosError',
-        code: 'ERR_NETWORK',
-        status: 503,
-        errno: 1,
-        errors: counted('errors', [
-          counted('member', new Error('Network Error')),
-        ]),
-        cause: counted('cause', new Error('Network Error')),
-        config: counted('config', { method: 'get', url: '/kids' }),
-        response: counted('response', { status: 503 }),
-      })
-    );
-    logger.error('Failed to fetch kids', err, { expected: 'auto' });
-    expect(sentry.captureMessage).toHaveBeenCalledOnce();
-    expect([...reads].filter(([, n]) => n > 1)).toEqual([]);
+        config: { method: 'get', url: '/kids/7' },
+        response: { status: 401 },
+      });
+      for (const key of ['status', 'statusCode']) {
+        Object.defineProperty(err, key, {
+          get: () => {
+            reads++;
+            return get();
+          },
+        });
+      }
+      logger.error('Failed to fetch kids', err, { expected: 'auto' });
+      expect(reads).toBe(0);
+      expect(spies.warn).toHaveBeenCalledOnce();
+      expect(sentry.captureMessage.mock.calls[0][0]).toBe(
+        'Expected failure: unauthorised GET /kids/:id'
+      );
+    }
+  );
+
+  it('reads an accessor-backed message once and skips the lazy stack', () => {
+    let reads = 0;
+    const err = new Error();
+    Object.defineProperty(err, 'message', {
+      get: () => {
+        reads++;
+        return reads === 1 ? 'Network Error' : 'Kq7Lm';
+      },
+    });
+    logger.error('Failed to fetch kids', err);
+    expect(reads).toBe(1);
+    expect(exception().message).toBe('Network Error');
+    expect(exception()).not.toHaveProperty('stack');
+    expect(fieldsMatching(sinks(), 'Kq7Lm')).toEqual([]);
   });
+
+  it('reports the true member count beside the sampled members', () => {
+    logger.error(
+      'Failed to fetch kids',
+      new AggregateError(
+        Array.from({ length: 50 }, () => new Error('Network Error')),
+        'Network Error'
+      )
+    );
+    expect(exception()).toMatchObject({ members: 50 });
+    expect(exceptionHint().extra.details).toMatchObject({
+      members: 50,
+      sampled: 11,
+    });
+    expect(exceptionHint().extra.details).not.toHaveProperty('errorCount');
+  });
+
+  it.each([
+    ['an outage event', 'auto', 'captureMessage'],
+    ['an exception report', false, 'captureException'],
+  ] as const)(
+    'reads every property of a thrown value at most once for %s',
+    (_n, expected, sink) => {
+      const reads = new Map<string, number>();
+      const counted = <T extends object>(label: string, target: T): T =>
+        new Proxy(target, {
+          get(obj, key, receiver) {
+            const name = `${label}.${String(key)}`;
+            reads.set(name, (reads.get(name) ?? 0) + 1);
+            return Reflect.get(obj, key, receiver);
+          },
+        });
+      const err = counted(
+        'error',
+        Object.assign(new Error('Network Error'), {
+          isAxiosError: true,
+          name: 'AxiosError',
+          code: 'ERR_NETWORK',
+          status: 503,
+          errno: 1,
+          errors: counted('errors', [
+            counted('member', new Error('Network Error')),
+          ]),
+          cause: counted('cause', new Error('Network Error')),
+          config: counted('config', { method: 'get', url: '/kids' }),
+          response: counted('response', { status: 503 }),
+        })
+      );
+      logger.error('Failed to fetch kids', err, { expected });
+      expect(sentry[sink]).toHaveBeenCalledOnce();
+      expect(reads.get('error.message')).toBe(1);
+      expect([...reads].filter(([, n]) => n > 1)).toEqual([]);
+    }
+  );
 
   it('expected:true logs at warn (breadcrumb) instead of error', () => {
     logger.error('Failed to fetch kids', new Error('401'), { expected: true });
@@ -2030,44 +2166,53 @@ describe('isExpectedFailure', () => {
 });
 
 describe('console breadcrumb de-duplication', () => {
-  it('flags logger-originated console writes so beforeBreadcrumb can drop them', () => {
-    let during: boolean | undefined;
-    spies.warn.mockImplementation(() => {
-      during = isLoggerConsoleEmit();
+  it("recognises only the logger's own console call while it is in flight", () => {
+    const seen: boolean[] = [];
+    spies.warn.mockImplementation((...args: unknown[]) => {
+      seen.push(isLoggerConsoleCall(args));
+      seen.push(isLoggerConsoleCall(['raw warning']));
     });
-    expect(isLoggerConsoleEmit()).toBe(false);
-    logger.warn('Failed to fetch kids');
-    expect(during).toBe(true);
-    expect(isLoggerConsoleEmit()).toBe(false);
+    logger.warn('Failed to fetch kids', { status: 404 });
+    expect(seen).toEqual([true, false]);
+    expect(isLoggerConsoleCall(spies.warn.mock.calls[0])).toBe(false);
   });
 
-  it('keeps the marker set after a write nested two deep', () => {
-    const seen: boolean[] = [];
-    spies.error.mockImplementationOnce(() => {
+  it('keeps each outer call recognised inside its write after a nested write', () => {
+    const seen: [string, boolean][] = [];
+    spies.error.mockImplementationOnce((...outer: unknown[]) => {
       logger.warn('Failed to fetch kids');
-      seen.push(isLoggerConsoleEmit());
+      seen.push(['error', isLoggerConsoleCall(outer)]);
     });
-    spies.warn.mockImplementationOnce(() => {
+    spies.warn.mockImplementationOnce((...middle: unknown[]) => {
       logger.info('Failed to fetch kids');
-      seen.push(isLoggerConsoleEmit());
+      seen.push(['warn', isLoggerConsoleCall(middle)]);
     });
-    spies.info.mockImplementationOnce(() => {
-      seen.push(isLoggerConsoleEmit());
+    spies.info.mockImplementationOnce((...inner: unknown[]) => {
+      seen.push(['info', isLoggerConsoleCall(inner)]);
     });
     logger.error('Failed to fetch kids', new Error('e'));
-    expect(seen).toEqual([true, true, true]);
-    expect(isLoggerConsoleEmit()).toBe(false);
+    expect(seen).toEqual([
+      ['info', true],
+      ['warn', true],
+      ['error', true],
+    ]);
+    for (const spy of [spies.error, spies.warn, spies.info]) {
+      expect(isLoggerConsoleCall(spy.mock.calls[0])).toBe(false);
+    }
   });
 
-  it('restores the marker when a nested console write throws', () => {
-    spies.error.mockImplementationOnce(() => {
+  it('keeps the outer call recognised when a nested console write throws', () => {
+    const seen: boolean[] = [];
+    spies.error.mockImplementationOnce((...outer: unknown[]) => {
       logger.warn('Failed to fetch kids');
+      seen.push(isLoggerConsoleCall(outer));
     });
     spies.warn.mockImplementationOnce(() => {
       throw new Error('console down');
     });
     logger.error('Failed to fetch kids', new Error('e'));
-    expect(isLoggerConsoleEmit()).toBe(false);
+    expect(seen).toEqual([true]);
+    expect(isLoggerConsoleCall(spies.error.mock.calls[0])).toBe(false);
   });
 });
 

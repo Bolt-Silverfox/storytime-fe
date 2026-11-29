@@ -188,7 +188,7 @@ function normalisePath(pathname: string): string {
 }
 
 function parseUrl(raw: unknown): URL | undefined {
-  return typeof raw === 'string'
+  return typeof raw === 'string' && raw.trim() !== ''
     ? safeRead(() => new URL(raw.slice(0, MAX_URL), RELATIVE_BASE), undefined)
     : undefined;
 }
@@ -502,25 +502,50 @@ interface HttpFields {
   path?: string;
 }
 
-function isAxiosLike(value: object): boolean {
-  return safeRead(
-    () =>
-      (value as { isAxiosError?: unknown }).isAxiosError === true ||
-      ('config' in value && 'response' in value),
-    false
-  );
-}
-
 interface Snapshot {
+  isError: boolean;
+  isHttp: boolean;
   name: unknown;
   message: unknown;
+  stack: unknown;
   code: unknown;
   status?: number;
   numbers: Partial<Record<(typeof NUMERIC_KEYS)[number], number>>;
+  cause: unknown;
+  members: typeof THREW | unknown[] | undefined;
+  method: unknown;
+  url: unknown;
+}
+
+function readMembers(source: Record<string, unknown>): Snapshot['members'] {
+  const errors = safeRead(() => source.errors, THREW);
+  const isArray = safeRead(() => Array.isArray(errors), THREW);
+  if (errors === THREW || isArray === THREW) {
+    return THREW;
+  }
+  if (!isArray) {
+    return undefined;
+  }
+  const list = errors as unknown[];
+  const length = safeRead(() => list.length, undefined);
+  if (!(Number.isInteger(length) && (length as number) >= 0)) {
+    return THREW;
+  }
+  return Array.from(
+    { length: Math.min(length as number, MAX_RECORDS) },
+    (_, i) => safeRead(() => list[i], undefined)
+  );
 }
 
 function readSnapshot(value: object): Readonly<Snapshot> {
   const source = value as Record<string, unknown>;
+  const isError = safeRead(() => value instanceof Error, false);
+  const isHttp = safeRead(
+    () =>
+      source.isAxiosError === true ||
+      ('config' in value && 'response' in value),
+    false
+  );
   const numbers: Snapshot['numbers'] = {};
   for (const key of NUMERIC_KEYS) {
     const prop = safeRead(() => source[key], undefined);
@@ -533,27 +558,32 @@ function readSnapshot(value: object): Readonly<Snapshot> {
     response && typeof response === 'object'
       ? safeRead(() => (response as { status?: unknown }).status, undefined)
       : undefined;
-  const status = isHttpStatus(nested)
-    ? nested
-    : isHttpStatus(numbers.status)
-      ? numbers.status
+  const config = isHttp ? safeRead(() => source.config, undefined) : undefined;
+  const request =
+    config && typeof config === 'object'
+      ? (config as { url?: unknown; method?: unknown })
       : undefined;
   return Object.freeze({
+    isError,
+    isHttp,
     name: safeRead(() => source.name, undefined),
     message: safeRead(() => source.message, THREW),
+    stack: isError ? safeRead(() => source.stack, undefined) : undefined,
     code: safeRead(() => source.code, undefined),
-    status,
+    status: isHttpStatus(nested)
+      ? nested
+      : isHttpStatus(numbers.status)
+        ? numbers.status
+        : undefined,
     numbers,
+    cause: safeRead(() => source.cause, THREW),
+    members: readMembers(source),
+    method: request && safeRead(() => request.method, undefined),
+    url: request && safeRead(() => request.url, undefined),
   });
 }
 
-function httpFields(
-  source: Record<string, unknown>,
-  snapshot: Readonly<Snapshot>
-): HttpFields {
-  const requestConfig = safeRead(() => source.config, undefined) as
-    | { url?: unknown; method?: unknown }
-    | undefined;
+function httpFields(snapshot: Readonly<Snapshot>): HttpFields {
   const fields: HttpFields = {};
   if (isKnownCode(snapshot.code)) {
     fields.code = snapshot.code;
@@ -561,13 +591,11 @@ function httpFields(
   if (snapshot.status !== undefined) {
     fields.status = snapshot.status;
   }
-  const method = CONTEXT_RULES.method(
-    safeRead(() => requestConfig?.method, undefined)
-  );
+  const method = CONTEXT_RULES.method(snapshot.method);
   if (typeof method === 'string') {
     fields.method = method;
   }
-  const path = urlPath(safeRead(() => requestConfig?.url, undefined));
+  const path = urlPath(snapshot.url);
   if (path) {
     fields.path = path;
   }
@@ -583,6 +611,7 @@ interface Walk {
   errors: WeakSet<object>;
   http: WeakMap<object, HttpFields>;
   snapshots: WeakMap<object, Readonly<Snapshot>>;
+  sources: WeakMap<object, Readonly<Snapshot>>;
 }
 
 type Thrown = string | Record<string, unknown> | unknown[];
@@ -603,23 +632,25 @@ function cleanThrown(value: unknown, depth: number, walk: Walk): Thrown {
   walk.records++;
   walk.active.add(value);
   try {
-    return cleanRecord(value, depth, walk);
+    let snapshot = walk.sources.get(value);
+    if (snapshot === undefined) {
+      snapshot = readSnapshot(value);
+      walk.sources.set(value, snapshot);
+    }
+    return cleanRecord(snapshot, depth, walk);
   } finally {
     walk.active.delete(value);
   }
 }
 
 function cleanRecord(
-  value: object,
+  snapshot: Readonly<Snapshot>,
   depth: number,
   walk: Walk
 ): Record<string, unknown> {
-  const source = value as Record<string, unknown>;
-  const isError = safeRead(() => value instanceof Error, false);
-  const isHttp = isAxiosLike(value);
+  const { isError, isHttp, name, message, stack, code, cause, members } =
+    snapshot;
   const record: Record<string, unknown> = {};
-  const snapshot = readSnapshot(value);
-  const { name, message, code } = snapshot;
   if (typeof name === 'string' && ERROR_NAMES.has(name)) {
     record.name = name;
   } else if (isError || isHttp) {
@@ -630,16 +661,13 @@ function cleanRecord(
   } else if (isError || message === THREW) {
     record.message = message === undefined ? '' : UNREADABLE;
   }
-  if (isError) {
-    const stack = safeRead(() => source.stack, undefined);
-    if (typeof stack === 'string' && stack) {
-      record.stack = stackFrames(
-        stack,
-        name,
-        message,
-        `${record.name}: ${record.message}`
-      );
-    }
+  if (typeof stack === 'string' && stack) {
+    record.stack = stackFrames(
+      stack,
+      name,
+      message,
+      `${record.name}: ${record.message}`
+    );
   }
   if (
     (typeof code === 'number' && Number.isFinite(code)) ||
@@ -652,18 +680,20 @@ function cleanRecord(
     snapshot.numbers,
     snapshot.status === undefined ? {} : { status: snapshot.status }
   );
-  const cause = safeRead(() => source.cause, THREW);
   if (cause === THREW) {
     record.cause = UNREADABLE;
   } else if (cause !== undefined) {
     record.cause = cleanThrown(cause, depth + 1, walk);
   }
-  const errors = cleanMembers(source, depth, walk);
-  if (errors !== undefined) {
-    record.errors = errors;
+  if (members === THREW) {
+    record.errors = UNREADABLE;
+  } else if (members !== undefined) {
+    record.errors = members.map((member) =>
+      cleanThrown(member, depth + 1, walk)
+    );
   }
   if (isHttp) {
-    const fields = httpFields(source, snapshot);
+    const fields = httpFields(snapshot);
     Object.assign(record, fields);
     walk.http.set(record, fields);
   }
@@ -672,37 +702,6 @@ function cleanRecord(
   }
   walk.snapshots.set(record, snapshot);
   return record;
-}
-
-function cleanMembers(
-  source: Record<string, unknown>,
-  depth: number,
-  walk: Walk
-): Thrown[] | string | undefined {
-  const errors = safeRead(() => source.errors, THREW);
-  const isArray = safeRead(() => Array.isArray(errors), THREW);
-  if (errors === THREW || isArray === THREW) {
-    return UNREADABLE;
-  }
-  if (!isArray) {
-    return undefined;
-  }
-  const members = errors as unknown[];
-  const length = safeRead(() => members.length, undefined);
-  if (!(Number.isInteger(length) && (length as number) >= 0)) {
-    return UNREADABLE;
-  }
-  const out: Thrown[] = [];
-  for (let i = 0; i < Math.min(length as number, MAX_RECORDS); i++) {
-    out.push(
-      cleanThrown(
-        safeRead(() => members[i], undefined),
-        depth + 1,
-        walk
-      )
-    );
-  }
-  return out;
 }
 
 function toException(record: Record<string, unknown>, walk: Walk): Error {
@@ -766,6 +765,7 @@ function errorEntry(
     errors: new WeakSet(),
     http: new WeakMap(),
     snapshots: new WeakMap(),
+    sources: new WeakMap(),
   };
   const cleaned = error === undefined ? undefined : cleanThrown(error, 0, walk);
   const record =
@@ -897,6 +897,7 @@ function writeConsole(level: LogLevel, entry: Entry): void {
   }
   const out = console[level];
   const label = `[${level.toUpperCase()}]`;
+  const outer = emittingToConsole;
   emittingToConsole = true;
   try {
     if (env === 'production') {
@@ -918,7 +919,7 @@ function writeConsole(level: LogLevel, entry: Entry): void {
       );
     }
   } finally {
-    emittingToConsole = false;
+    emittingToConsole = outer;
   }
 }
 
@@ -1003,7 +1004,8 @@ function maybeReportExpectedOutage(entry: ErrorEntry): void {
     return;
   }
   const network = http.code === 'ERR_NETWORK';
-  const unauthorised = http.status === 401 && !AUTH_PATH.test(http.path ?? '');
+  const unauthorised =
+    http.status === 401 && !!http.path && !AUTH_PATH.test(http.path);
   if (!(network || unauthorised)) {
     return;
   }

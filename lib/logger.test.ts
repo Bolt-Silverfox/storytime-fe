@@ -1302,6 +1302,74 @@ describe('expected failures', () => {
     );
   });
 
+  it('reads and reports an error shared by a cause and a member once', () => {
+    let reads = 0;
+    const shared = Object.defineProperty(
+      new Error('Request failed'),
+      'status',
+      {
+        get() {
+          reads++;
+          return reads === 1 ? 401 : 500;
+        },
+      }
+    );
+    const outer = new AggregateError([shared, shared], 'Request failed', {
+      cause: shared,
+    });
+    logger.error('Failed to fetch kids', outer);
+    const [first, second] = exception().errors as Record<string, unknown>[];
+    expect(reads).toBe(1);
+    expect([
+      (exception().cause as Record<string, unknown>).status,
+      first.status,
+      second.status,
+    ]).toEqual([401, 401, 401]);
+  });
+
+  it('keeps the record budget when the same error is reached many times', () => {
+    let level: Error = new Error('Network Error');
+    const levels = [level];
+    for (let i = 0; i < 6; i++) {
+      level = new AggregateError(Array(12).fill(level), 'Network Error');
+      levels.push(level);
+    }
+    logger.error('Failed to fetch kids', new AggregateError(levels, 'x'));
+    const count = (node: unknown): number =>
+      node instanceof Error
+        ? 1 +
+          count((node as { cause?: unknown }).cause) +
+          ((node as { errors?: unknown[] }).errors ?? []).reduce<number>(
+            (sum, member) => sum + count(member),
+            0
+          )
+        : 0;
+    expect(count(exception())).toBeLessThanOrEqual(12);
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['empty', ''],
+    ['not a string', 42],
+  ])('sends no 401 outage event when the endpoint is %s', (_name, url) => {
+    const error = makeAxiosError(401);
+    if (error.config) {
+      error.config.url = url as never;
+    }
+    logger.error('Failed to fetch kids', error, { expected: true });
+    expect(sentry.addBreadcrumb).toHaveBeenCalledOnce();
+    expect(sentry.captureMessage).not.toHaveBeenCalled();
+  });
+
+  it('still sends a network outage event when the endpoint is missing', () => {
+    const error = networkError();
+    if (error.config) {
+      error.config.url = undefined;
+    }
+    logger.error('Failed to fetch kids', error, { expected: true });
+    expect(sentry.captureMessage).toHaveBeenCalledOnce();
+  });
+
   it('reads every property of a thrown value at most once', () => {
     const reads = new Map<string, number>();
     const counted = <T extends object>(label: string, target: T): T =>
@@ -1654,6 +1722,35 @@ describe('console breadcrumb de-duplication', () => {
     expect(isLoggerConsoleEmit()).toBe(false);
     logger.warn('Failed to fetch kids');
     expect(during).toBe(true);
+    expect(isLoggerConsoleEmit()).toBe(false);
+  });
+
+  it('keeps the marker set after a write nested two deep', () => {
+    const seen: boolean[] = [];
+    spies.error.mockImplementationOnce(() => {
+      logger.warn('Failed to fetch kids');
+      seen.push(isLoggerConsoleEmit());
+    });
+    spies.warn.mockImplementationOnce(() => {
+      logger.info('Failed to fetch kids');
+      seen.push(isLoggerConsoleEmit());
+    });
+    spies.info.mockImplementationOnce(() => {
+      seen.push(isLoggerConsoleEmit());
+    });
+    logger.error('Failed to fetch kids', new Error('e'));
+    expect(seen).toEqual([true, true, true]);
+    expect(isLoggerConsoleEmit()).toBe(false);
+  });
+
+  it('restores the marker when a nested console write throws', () => {
+    spies.error.mockImplementationOnce(() => {
+      logger.warn('Failed to fetch kids');
+    });
+    spies.warn.mockImplementationOnce(() => {
+      throw new Error('console down');
+    });
+    logger.error('Failed to fetch kids', new Error('e'));
     expect(isLoggerConsoleEmit()).toBe(false);
   });
 });

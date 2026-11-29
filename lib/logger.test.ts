@@ -1975,6 +1975,22 @@ describe('expected failures', () => {
     expect(sentry.captureMessage).not.toHaveBeenCalled();
   });
 
+  it('judges a 401 by the request it was raised for, even when a message accessor rewrites the request URL', () => {
+    const error = makeAxiosError(401, 'auth/login');
+    Object.defineProperty(error, 'message', {
+      get: () => {
+        if (error.config) {
+          error.config.url = 'auth/kids';
+        }
+        return 'Request failed with status code 401';
+      },
+    });
+
+    logger.error('Failed to fetch kids', error, { expected: true });
+
+    expect(sentry.captureMessage).not.toHaveBeenCalled();
+  });
+
   it.each([
     'kids/7',
     'auth/kids',

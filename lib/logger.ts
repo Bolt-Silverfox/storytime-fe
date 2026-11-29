@@ -683,6 +683,8 @@ function readSnapshot(value: object): Readonly<Snapshot> {
     config && typeof config === 'object'
       ? (config as { url?: unknown; method?: unknown })
       : undefined;
+  const method = request && safeRead(() => request.method, undefined);
+  const url = request && safeRead(() => request.url, undefined);
   const status = [
     () => nested,
     () => safeRead(() => source.status, undefined),
@@ -710,8 +712,8 @@ function readSnapshot(value: object): Readonly<Snapshot> {
     cause: safeRead(() => source.cause, THREW),
     members,
     memberCount,
-    method: request && safeRead(() => request.method, undefined),
-    url: request && safeRead(() => request.url, undefined),
+    method,
+    url,
   });
 }
 

@@ -358,13 +358,14 @@ const ERROR_NAMES = new Set([
   'ChunkLoadError',
   'ZodError',
 ]);
-const NUMERIC_KEYS = [
-  'status',
-  'statusCode',
-  'errno',
-  'lineNumber',
-  'columnNumber',
-];
+const NUMERIC_FIELDS = {
+  errno: (v: number) => Number.isInteger(v) && Math.abs(v) <= 4_095,
+  lineNumber: (v: number) => Number.isInteger(v) && v >= 0 && v <= 9_999_999,
+  columnNumber: (v: number) => Number.isInteger(v) && v >= 0 && v <= 9_999_999,
+};
+const NUMERIC_KEYS = Object.keys(
+  NUMERIC_FIELDS
+) as (keyof typeof NUMERIC_FIELDS)[];
 
 const MAX_FRAMES = 30;
 const MAX_FRAME_LINE = 1_000;
@@ -519,7 +520,7 @@ interface Snapshot {
   stack: unknown;
   code: unknown;
   status?: number;
-  numbers: Partial<Record<(typeof NUMERIC_KEYS)[number], number>>;
+  numbers: Partial<Record<keyof typeof NUMERIC_FIELDS, number>>;
   cause: unknown;
   members: typeof THREW | unknown[] | undefined;
   method: unknown;
@@ -558,10 +559,12 @@ function readSnapshot(value: object): Readonly<Snapshot> {
   const numbers: Snapshot['numbers'] = {};
   for (const key of NUMERIC_KEYS) {
     const prop = safeRead(() => source[key], undefined);
-    if (typeof prop === 'number' && Number.isFinite(prop)) {
+    if (typeof prop === 'number' && NUMERIC_FIELDS[key](prop)) {
       numbers[key] = prop;
     }
   }
+  const status = safeRead(() => source.status, undefined);
+  const statusCode = safeRead(() => source.statusCode, undefined);
   const response = safeRead(() => source.response, undefined);
   const nested =
     response && typeof response === 'object'
@@ -579,11 +582,7 @@ function readSnapshot(value: object): Readonly<Snapshot> {
     message: safeRead(() => source.message, THREW),
     stack: isError ? safeRead(() => source.stack, undefined) : undefined,
     code: safeRead(() => source.code, undefined),
-    status: isHttpStatus(nested)
-      ? nested
-      : isHttpStatus(numbers.status)
-        ? numbers.status
-        : undefined,
+    status: [nested, status, statusCode].find(isHttpStatus),
     numbers,
     cause: safeRead(() => source.cause, THREW),
     members: readMembers(source),

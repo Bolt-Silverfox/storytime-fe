@@ -1149,6 +1149,14 @@ describe('property: the V8 stack grammar', () => {
       'Error: boomer\n    at a (/app/x.ts:1:1)',
     ],
     ['under another name', 'TypeError: boom\n    at a (/app/x.ts:1:1)'],
+    [
+      'nowhere, with a header of the same length',
+      'Error: abcd\n    at a (/app/.next/x.js:1:1)',
+    ],
+    [
+      'nowhere, under a name of the same length',
+      'Frror: boom\n    at a (/app/.next/x.js:1:1)',
+    ],
   ])('keeps only the header when the message appears %s', (_name, stack) => {
     expect(report('boom', stack)).toBe('Error: [omitted]');
   });
@@ -1459,6 +1467,56 @@ describe('expected failures', () => {
     }
     logger.error('Failed to fetch kids', error, { expected: true });
     expect(sentry.captureMessage).toHaveBeenCalledOnce();
+  });
+
+  it('carries one selected HTTP status and range-checked numeric fields', () => {
+    logger.error(
+      'Failed to fetch kids',
+      Object.assign(new Error('x'), {
+        status: 500,
+        statusCode: 401,
+        response: { status: 503 },
+        errno: -3008,
+        lineNumber: 12,
+        columnNumber: 3,
+      })
+    );
+    expect(exception()).toMatchObject({
+      status: 503,
+      errno: -3008,
+      lineNumber: 12,
+      columnNumber: 3,
+    });
+    expect(exception()).not.toHaveProperty('statusCode');
+    logger.error(
+      'Failed to fetch kids',
+      Object.assign(new Error('x'), { statusCode: 404 })
+    );
+    expect(exception(1).status).toBe(404);
+    expect(exception(1)).not.toHaveProperty('statusCode');
+    logger.error(
+      'Failed to fetch kids',
+      Object.assign(new Error('x'), {
+        status: 700,
+        statusCode: 99,
+        errno: 1e12,
+        lineNumber: -1,
+        columnNumber: 1.5,
+      })
+    );
+    for (const key of [
+      'status',
+      'statusCode',
+      'errno',
+      'lineNumber',
+      'columnNumber',
+    ]) {
+      expect(exception(2)).not.toHaveProperty(key);
+    }
+    logger.error('Failed to fetch kids', { status: 700 });
+    expect(
+      (sentry.captureMessage.mock.calls[0][1] as Hint).extra.details
+    ).toEqual({});
   });
 
   it('reads every property of a thrown value at most once', () => {
@@ -1965,6 +2023,31 @@ describe('property: no secret in a caller value reaches any sink', () => {
     );
     logger.warn(text as never, context as never);
     logger.info(text as never, context as never);
+    const enc = encodeURIComponent(text);
+    const fn = text.replace(/[^\w$.]/g, '_');
+    const framed = Object.assign(new Error(text), { name: text });
+    framed.stack = [
+      `${text}: ${text}`,
+      `    at ${fn} (https://app.example.com/${enc}/a.js:1:2)`,
+      `    at ${APP}/kids/${enc}:3:4`,
+      `    at async ${fn} (/app/.next/server/${enc}.js:5:6)`,
+      `    at ${fn} (file:///home/${enc}/.next/x.js:6:6)`,
+      `${fn}@${APP}/_next/static/chunks/${enc}.js:7:8`,
+      `    at ${fn} (${APP}/_next/static/chunks/safe.js:9:9)`,
+    ].join('\n');
+    sentry.captureException.mockClear();
+    logger.error('Failed to fetch kids', framed);
+    expect(exception().stack).toBe(
+      [
+        'Error: [omitted]',
+        '    at [external]:1:2',
+        `    at ${APP}/kids/:id:3:4`,
+        '    at async [external]:5:6',
+        '    at x.js:6:6',
+        `@${APP}/:id/:id/:id/:id:7:8`,
+        `    at ${APP}/_next/static/chunks/safe.js:9:9`,
+      ].join('\n')
+    );
   };
 
   for (const [format, build] of FORMATS) {

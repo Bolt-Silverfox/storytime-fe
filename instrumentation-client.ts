@@ -2,26 +2,32 @@ import * as Sentry from '@sentry/nextjs';
 import { breadcrumbUrl, isLoggerConsoleCall } from '@/lib/logger';
 import { beforeSend, beforeSendTransaction } from '@/lib/sentry-scrub';
 
-// The browser SDK adds the page's Referer to request.headers, which can carry
-// a story slug; the scrubber leaves it alone, so it is dropped before scrubbing.
-const withoutReferer = <
-  T extends { request?: { headers?: Record<string, unknown> } },
+// The browser SDK adds the page URL and Referer to the event's request, which
+// can carry a story slug or query string; the scrubber leaves them alone, so
+// the Referer is dropped and the URL reduced to its route before scrubbing.
+const withSafeRequest = <
+  T extends {
+    request?: { url?: string; headers?: Record<string, unknown> };
+  },
 >(
   event: T
 ): T => {
-  const headers = event.request?.headers;
-  if (!headers) {
+  const { request } = event;
+  if (!request) {
     return event;
   }
   return {
     ...event,
     request: {
-      ...event.request,
-      headers: Object.fromEntries(
-        Object.entries(headers).filter(
-          ([name]) => name.toLowerCase() !== 'referer'
-        )
-      ),
+      ...request,
+      ...(request.url === undefined ? {} : { url: breadcrumbUrl(request.url) }),
+      ...(request.headers && {
+        headers: Object.fromEntries(
+          Object.entries(request.headers).filter(
+            ([name]) => name.toLowerCase() !== 'referer'
+          )
+        ),
+      }),
     },
   };
 };
@@ -43,9 +49,9 @@ Sentry.init({
   // Light performance sampling; errors are always captured.
   tracesSampleRate: 0.1,
   traceLifecycle: 'static',
-  beforeSend: (event, hint) => beforeSend(withoutReferer(event), hint),
+  beforeSend: (event, hint) => beforeSend(withSafeRequest(event), hint),
   beforeSendTransaction: (event, hint) =>
-    beforeSendTransaction(withoutReferer(event), hint),
+    beforeSendTransaction(withSafeRequest(event), hint),
   // The logger records its own breadcrumb for warn/error; drop the duplicate
   // that Sentry's console integration would add for the logger's console write.
   // Matched by console level and exact arguments, so raw console.* calls are kept.

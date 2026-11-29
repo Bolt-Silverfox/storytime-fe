@@ -237,6 +237,36 @@ describe('SDK-collected request headers', () => {
     ['an error event', 'event'],
     ['a transaction', 'transaction'],
   ] as const)(
+    'reduces the page URL on %s to its route',
+    async (_label, kind) => {
+      const client = await makeClient();
+      const request = {
+        url: `https://web.storytimeapp.me/story/${SLUG}?utm=tok-Kq7Lm`,
+        headers: { 'User-Agent': 'unit-test-agent' },
+      };
+      if (kind === 'event') {
+        client.captureEvent({ message: 'boom', request });
+      } else {
+        client.captureEvent({
+          type: 'transaction',
+          transaction: '/dashboard',
+          request,
+        });
+      }
+      await client.flush(2000);
+
+      const sent = JSON.stringify(envelopes);
+      expect(sent).not.toContain(SLUG);
+      expect(sent).not.toContain('tok-Kq7Lm');
+      expect(sent).toContain('/story/:id');
+      expect(sent).toContain('unit-test-agent');
+    }
+  );
+
+  it.each([
+    ['an error event', 'event'],
+    ['a transaction', 'transaction'],
+  ] as const)(
     'removes the Referer header, in any casing, from %s',
     async (_label, kind) => {
       const client = await makeClient();

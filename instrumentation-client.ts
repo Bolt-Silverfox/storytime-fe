@@ -23,9 +23,10 @@ Sentry.init({
   beforeSendTransaction,
   // The logger records its own breadcrumb for warn/error; drop the duplicate
   // that Sentry's console integration would add for the logger's console write.
-  // Matched by the exact console arguments, so raw console.* calls are kept.
+  // Matched by console level and exact arguments, so raw console.* calls are kept.
   beforeBreadcrumb: (breadcrumb, hint) =>
-    breadcrumb.category === 'console' && isLoggerConsoleCall(hint?.input)
+    breadcrumb.category === 'console' &&
+    isLoggerConsoleCall(hint?.input, hint?.level)
       ? null
       : breadcrumb,
 });

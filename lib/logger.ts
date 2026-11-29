@@ -190,11 +190,11 @@ function routeWords(pathname: string): { prefix: string[]; rest: string[] } {
   return { prefix, rest: words.slice(prefix.length) };
 }
 
-function normalisePath(pathname: string): string {
+function normalisePath(pathname: string, keepPrefix = true): string {
   const { prefix, rest } = routeWords(pathname);
   const route = longestRoute(ROUTE_TREE, rest, 0) ?? [];
   const shown = rest.map((word, i) => route[i] ?? (word && ':id'));
-  return `/${[...prefix, ...shown].join('/')}`;
+  return `/${[...(keepPrefix ? prefix : []), ...shown].join('/')}`;
 }
 
 function parseUrl(raw: unknown): URL | undefined {
@@ -228,6 +228,11 @@ function isRegisteredUrl(raw: unknown): boolean {
 function urlPath(raw: unknown): string | undefined {
   const url = parseUrl(raw);
   return url && normalisePath(url.pathname);
+}
+
+function apiRoute(raw: unknown): string | undefined {
+  const url = parseUrl(raw);
+  return url && normalisePath(url.pathname, false);
 }
 
 const HTTP_METHODS = new Set([
@@ -340,8 +345,9 @@ function cleanTags(tags: unknown): Record<string, string> {
   );
 }
 
+const STATUS_MESSAGE = /^Request failed with status code [1-5]\d\d$/;
 const LIBRARY_MESSAGES = [
-  /^Request failed with status code [1-5]\d\d$/,
+  STATUS_MESSAGE,
   /^timeout of \d{1,9}ms exceeded$/,
   /^(?:Network Error|canceled|Failed to fetch|Load failed|No response from server|Unexpected error)$/,
   /^NetworkError when attempting to fetch resource\.$/,
@@ -705,7 +711,7 @@ function httpFields(snapshot: Readonly<Snapshot>): HttpFields {
   if (typeof method === 'string') {
     fields.method = method;
   }
-  const path = urlPath(snapshot.url);
+  const path = apiRoute(snapshot.url);
   if (path) {
     fields.path = path;
   }
@@ -766,7 +772,12 @@ function cleanRecord(
   } else if (isError || isHttp) {
     record.name = isError ? 'Error' : 'AxiosError';
   }
-  if (typeof message === 'string') {
+  if (typeof message === 'string' && isHttp && STATUS_MESSAGE.test(message)) {
+    record.message =
+      snapshot.status === undefined
+        ? UNLISTED
+        : `Request failed with status code ${snapshot.status}`;
+  } else if (typeof message === 'string') {
     record.message = libraryMessage(message);
   } else if (isError || message === THREW) {
     record.message = message === undefined ? '' : UNREADABLE;
@@ -1044,21 +1055,22 @@ const COLOURS: Record<LogLevel, { css: string; ansi: string }> = {
 };
 const ANSI_RESET = '\u001b[0m';
 
-const consoleCalls: unknown[][] = [];
+const consoleCalls: { level: LogLevel; args: unknown[] }[] = [];
 
 /**
- * True when `args` are the exact arguments of a console write the logger has
+ * True when `args` and `level` match a console write the logger has
  * in flight. Sentry's console integration would turn that write into a second
  * breadcrumb duplicating the logger's own; instrumentation-client.ts drops
  * those via `beforeBreadcrumb`.
  */
-export function isLoggerConsoleCall(args: unknown): boolean {
+export function isLoggerConsoleCall(args: unknown, level: unknown): boolean {
   return (
     Array.isArray(args) &&
     consoleCalls.some(
       (call) =>
-        call.length === args.length &&
-        call.every((arg, i) => Object.is(arg, args[i]))
+        call.level === level &&
+        call.args.length === args.length &&
+        call.args.every((arg, i) => Object.is(arg, args[i]))
     )
   );
 }
@@ -1097,11 +1109,12 @@ function writeConsole(level: LogLevel, entry: Entry): void {
   }
   const label = `[${level.toUpperCase()}]`;
   const args = consoleArgs(env, level, label, entry);
-  consoleCalls.push(args);
+  const call = { level, args };
+  consoleCalls.push(call);
   try {
     console[level](...args);
   } finally {
-    consoleCalls.splice(consoleCalls.lastIndexOf(args), 1);
+    consoleCalls.splice(consoleCalls.lastIndexOf(call), 1);
   }
 }
 
@@ -1144,11 +1157,11 @@ function report(entry: ErrorEntry): void {
     ? {
         contexts: { http_error: { ...http } },
         fingerprint: [
-          http.name,
-          http.message,
+          'http',
           http.method ?? '',
           http.path ?? '',
           String(http.status ?? ''),
+          http.errorCode ?? '',
         ],
       }
     : {};

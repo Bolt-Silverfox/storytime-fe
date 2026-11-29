@@ -1439,6 +1439,26 @@ describe('axios errors reach Sentry with context', () => {
     );
   });
 
+  it('groups HTTP failures by method, route, status and code, never by message text', () => {
+    const misleading = makeAxiosError(500, '/kids/1');
+    misleading.message = 'Request failed with status code 401';
+    logger.error('Failed to fetch kids', misleading);
+    logger.error('Failed to fetch kids', makeAxiosError(500, '/kids/2'));
+    logger.error('Failed to fetch kids', makeAxiosError(502, '/kids/3'));
+    expect(exception(0).message).toBe('Request failed with status code 500');
+    expect(exceptionHint(0).fingerprint).toEqual(exceptionHint(1).fingerprint);
+    expect(exceptionHint(0).fingerprint).not.toEqual(
+      exceptionHint(2).fingerprint
+    );
+    expect(exceptionHint(0).fingerprint).toEqual([
+      'http',
+      'GET',
+      '/kids/:id',
+      '500',
+      'ERR_BAD_RESPONSE',
+    ]);
+  });
+
   it('different endpoints get different fingerprints', () => {
     logger.error('Failed to fetch kids', makeAxiosError(500, '/kids/1'));
     logger.error('Failed to fetch kids', makeAxiosError(500, '/stories/2'));
@@ -1464,7 +1484,8 @@ describe('axios errors reach Sentry with context', () => {
     ['auth/kids/9f1c2d3e-aaaa-bbbb-cccc-1234567890ab', '/auth/kids/:id'],
     ['guest/quota', '/guest/quota'],
     ['stories/login', '/stories/:id'],
-    ['/api/v1/stories/voice', '/api/v1/stories/:id'],
+    ['/api/v1/stories/voice', '/stories/:id'],
+    ['/api/v1/kids/7%2F8', '/kids/:id'],
     ['guest/stories/history/audio/batch', '/guest/stories/:id/audio/:id'],
     ['kids/auth/login', '/kids/:id/:id'],
     ['stories/user', '/stories/:id'],
@@ -1625,6 +1646,36 @@ describe('expected failures', () => {
       expect(sentry.captureMessage).toHaveBeenCalledOnce();
     }
   );
+
+  it('keys equivalent API URLs to one outage cooldown and fingerprint', () => {
+    for (const url of [
+      'auth/kids',
+      '/api/v1/auth/kids',
+      '/api/v1/auth/kids/',
+      '/auth/kids?page=2#top',
+      'https://API.example.com/api/v1/auth/kids/?a=1',
+    ]) {
+      logger.error('Failed to fetch kids', makeAxiosError(401, url), {
+        expected: true,
+      });
+    }
+    logger.error('Failed to fetch kids', makeAxiosError(401, '/kids/7'), {
+      expected: true,
+    });
+    expect(sentry.captureMessage).toHaveBeenCalledTimes(2);
+    const [first, second] = sentry.captureMessage.mock.calls as [
+      string,
+      Hint,
+    ][];
+    expect(first[0]).toBe('Expected failure: unauthorised GET /auth/kids');
+    expect(first[1].fingerprint).toEqual([
+      'expected-failure',
+      '401',
+      'GET',
+      '/auth/kids',
+    ]);
+    expect(second[0]).toBe('Expected failure: unauthorised GET /kids/:id');
+  });
 
   it('sends a 401 outage event for a registered route under the api prefix', () => {
     logger.error(
@@ -2169,26 +2220,26 @@ describe('console breadcrumb de-duplication', () => {
   it("recognises only the logger's own console call while it is in flight", () => {
     const seen: boolean[] = [];
     spies.warn.mockImplementation((...args: unknown[]) => {
-      seen.push(isLoggerConsoleCall(args));
-      seen.push(isLoggerConsoleCall(['raw warning']));
+      seen.push(isLoggerConsoleCall(args, 'warn'));
+      seen.push(isLoggerConsoleCall(['raw warning'], 'warn'));
     });
     logger.warn('Failed to fetch kids', { status: 404 });
     expect(seen).toEqual([true, false]);
-    expect(isLoggerConsoleCall(spies.warn.mock.calls[0])).toBe(false);
+    expect(isLoggerConsoleCall(spies.warn.mock.calls[0], 'warn')).toBe(false);
   });
 
   it('keeps each outer call recognised inside its write after a nested write', () => {
     const seen: [string, boolean][] = [];
     spies.error.mockImplementationOnce((...outer: unknown[]) => {
       logger.warn('Failed to fetch kids');
-      seen.push(['error', isLoggerConsoleCall(outer)]);
+      seen.push(['error', isLoggerConsoleCall(outer, 'error')]);
     });
     spies.warn.mockImplementationOnce((...middle: unknown[]) => {
       logger.info('Failed to fetch kids');
-      seen.push(['warn', isLoggerConsoleCall(middle)]);
+      seen.push(['warn', isLoggerConsoleCall(middle, 'warn')]);
     });
     spies.info.mockImplementationOnce((...inner: unknown[]) => {
-      seen.push(['info', isLoggerConsoleCall(inner)]);
+      seen.push(['info', isLoggerConsoleCall(inner, 'info')]);
     });
     logger.error('Failed to fetch kids', new Error('e'));
     expect(seen).toEqual([
@@ -2196,8 +2247,10 @@ describe('console breadcrumb de-duplication', () => {
       ['warn', true],
       ['error', true],
     ]);
-    for (const spy of [spies.error, spies.warn, spies.info]) {
-      expect(isLoggerConsoleCall(spy.mock.calls[0])).toBe(false);
+    for (const level of ['error', 'warn', 'info'] as const) {
+      expect(isLoggerConsoleCall(spies[level].mock.calls[0], level)).toBe(
+        false
+      );
     }
   });
 
@@ -2205,14 +2258,14 @@ describe('console breadcrumb de-duplication', () => {
     const seen: boolean[] = [];
     spies.error.mockImplementationOnce((...outer: unknown[]) => {
       logger.warn('Failed to fetch kids');
-      seen.push(isLoggerConsoleCall(outer));
+      seen.push(isLoggerConsoleCall(outer, 'error'));
     });
     spies.warn.mockImplementationOnce(() => {
       throw new Error('console down');
     });
     logger.error('Failed to fetch kids', new Error('e'));
     expect(seen).toEqual([true]);
-    expect(isLoggerConsoleCall(spies.error.mock.calls[0])).toBe(false);
+    expect(isLoggerConsoleCall(spies.error.mock.calls[0], 'error')).toBe(false);
   });
 });
 
@@ -2441,11 +2494,11 @@ describe('what Sentry receives after beforeSend', () => {
       },
     });
     expect(event.fingerprint).toEqual([
-      'AxiosError',
-      'Request failed with status code 400',
+      'http',
       'GET',
       '/kids/:id',
       '400',
+      'ERR_BAD_RESPONSE',
     ]);
   });
 

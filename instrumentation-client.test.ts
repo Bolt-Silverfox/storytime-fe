@@ -16,7 +16,7 @@ type Crumb = { category?: string; message?: string };
 const options = vi.mocked(Sentry.init).mock.calls[0][0] as {
   beforeBreadcrumb: (
     crumb: Crumb,
-    hint?: { input?: unknown[] }
+    hint?: { input?: unknown[]; level?: string }
   ) => Crumb | null;
 };
 
@@ -29,17 +29,40 @@ describe('beforeBreadcrumb', () => {
     const kept: (Crumb | null)[] = [];
     vi.spyOn(console, 'error').mockImplementationOnce((...args: unknown[]) => {
       kept.push(
-        options.beforeBreadcrumb({ category: 'console' }, { input: args })
+        options.beforeBreadcrumb(
+          { category: 'console' },
+          { input: args, level: 'error' }
+        )
       );
       kept.push(
         options.beforeBreadcrumb(
           { category: 'console', message: 'raw error' },
-          { input: ['raw error'] }
+          { input: ['raw error'], level: 'error' }
         )
       );
     });
     logger.error('Failed to fetch kids', new Error('e'));
     expect(kept).toEqual([null, { category: 'console', message: 'raw error' }]);
+  });
+
+  it('keeps a raw call at another level that repeats the logger arguments', () => {
+    const kept: (Crumb | null)[] = [];
+    vi.spyOn(console, 'warn').mockImplementationOnce((...args: unknown[]) => {
+      kept.push(
+        options.beforeBreadcrumb(
+          { category: 'console', message: 'mirrored' },
+          { input: args, level: 'error' }
+        )
+      );
+      kept.push(
+        options.beforeBreadcrumb(
+          { category: 'console' },
+          { input: args, level: 'warn' }
+        )
+      );
+    });
+    logger.warn('Failed to fetch kids');
+    expect(kept).toEqual([{ category: 'console', message: 'mirrored' }, null]);
   });
 
   it('keeps console breadcrumbs without a hint and every other category', () => {

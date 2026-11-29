@@ -21,6 +21,28 @@ describe('fieldsMatching', () => {
     expect(fieldsMatching({ value: 'marker' }, 'marker')).toEqual(['$.value']);
   });
 
+  it.each([
+    ['a string', 'm-true-403-7n', 'true'],
+    ['a number', 403, '403'],
+    ['a boolean', true, 'true'],
+    ['a bigint', BigInt(7), '7'],
+    ['a symbol', Symbol('marker'), 'marker'],
+    ['a boxed string', new String('marker'), 'marker'],
+    ['a boxed number', new Number(403), '403'],
+    ['a boxed boolean', new Boolean(false), 'false'],
+    ['a boxed bigint', Object(BigInt(7)), '7'],
+    ['a boxed symbol', Object(Symbol('marker')), 'marker'],
+  ])('matches %s as a whole value', (_name, value, needle) => {
+    expect(fieldsMatching({ value }, needle)).toEqual(['$.value']);
+  });
+
+  it.each([
+    ['null', null],
+    ['undefined', undefined],
+  ])('finds nothing in %s', (_name, value) => {
+    expect(fieldsMatching({ value }, 'marker')).toEqual([]);
+  });
+
   it('scans the own properties of a boxed value', () => {
     expect(
       fieldsMatching(

@@ -174,17 +174,28 @@ const decodeSegment = (seg: string) =>
   safeRead(() => decodeURIComponent(seg), ':id');
 
 /** Words stay readable only within the longest known route the path starts with; every other segment becomes ":id". */
-function normalisePath(pathname: string): string {
+function routeWords(pathname: string): { prefix: string[]; rest: string[] } {
   const words = pathname
     .split('/', MAX_SEGMENTS + 1)
     .filter((seg) => seg !== '')
     .slice(0, MAX_SEGMENTS)
     .map(decodeSegment);
   const prefix = words[0] === 'api' && words[1] === 'v1' ? ['api', 'v1'] : [];
-  const rest = words.slice(prefix.length);
+  return { prefix, rest: words.slice(prefix.length) };
+}
+
+function normalisePath(pathname: string): string {
+  const { prefix, rest } = routeWords(pathname);
   const route = longestRoute(ROUTE_TREE, rest, 0) ?? [];
   const shown = rest.map((_, i) => route[i] ?? ':id');
   return `/${[...prefix, ...shown].join('/')}`;
+}
+
+function isRegisteredRoute(path: string): boolean {
+  const { rest } = routeWords(path);
+  return (
+    rest.length > 0 && longestRoute(ROUTE_TREE, rest, 0)?.length === rest.length
+  );
 }
 
 function parseUrl(raw: unknown): URL | undefined {
@@ -243,14 +254,20 @@ const ERROR_CODES = new Set([
   'app/duplicate-app',
   'installations/request-failed',
 ]);
-const isKnownCode = (code: unknown): code is string =>
-  typeof code === 'string' && ERROR_CODES.has(code);
+const NUMERIC_CODES = new Set([
+  400, 401, 403, 404, 409, 422, 429, 500, 502, 503, 504,
+]);
 
 const APP_CODES = new Set([
   'STORY_LIMIT_EXCEEDED',
   'ACCOUNT_EXISTS_LINK_REQUIRED',
 ]);
 const UNREGISTERED = '[unregistered]';
+
+const isRegisteredCode = (code: unknown): code is string | number =>
+  typeof code === 'string'
+    ? ERROR_CODES.has(code) || APP_CODES.has(code)
+    : typeof code === 'number' && NUMERIC_CODES.has(code);
 const UUID =
   /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 
@@ -263,15 +280,7 @@ const CONTEXT_RULES: Record<keyof LogContext, Rule> = {
       ? v.toUpperCase()
       : undefined,
   status: (v) => (isHttpStatus(v) ? v : undefined),
-  code: (v) => {
-    if (isSmallCount(v) || isKnownCode(v)) {
-      return v;
-    }
-    if (typeof v !== 'string') {
-      return undefined;
-    }
-    return APP_CODES.has(v) ? v : UNREGISTERED;
-  },
+  code: (v) => (isRegisteredCode(v) ? v : UNREGISTERED),
   durationMs: (v) =>
     typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined,
   requestId: (v) => (typeof v === 'string' && UUID.test(v) ? v : undefined),
@@ -585,7 +594,7 @@ function readSnapshot(value: object): Readonly<Snapshot> {
 
 function httpFields(snapshot: Readonly<Snapshot>): HttpFields {
   const fields: HttpFields = {};
-  if (isKnownCode(snapshot.code)) {
+  if (typeof snapshot.code === 'string' && isRegisteredCode(snapshot.code)) {
     fields.code = snapshot.code;
   }
   if (snapshot.status !== undefined) {
@@ -669,10 +678,7 @@ function cleanRecord(
       `${record.name}: ${record.message}`
     );
   }
-  if (
-    (typeof code === 'number' && Number.isFinite(code)) ||
-    isKnownCode(code)
-  ) {
+  if (isRegisteredCode(code)) {
     record.code = code;
   }
   Object.assign(
@@ -1005,7 +1011,10 @@ function maybeReportExpectedOutage(entry: ErrorEntry): void {
   }
   const network = http.code === 'ERR_NETWORK';
   const unauthorised =
-    http.status === 401 && !!http.path && !AUTH_PATH.test(http.path);
+    http.status === 401 &&
+    !!http.path &&
+    isRegisteredRoute(http.path) &&
+    !AUTH_PATH.test(http.path);
   if (!(network || unauthorised)) {
     return;
   }

@@ -12,6 +12,8 @@ const BOXED: ((this: unknown) => unknown)[] = [
   String.prototype.valueOf,
   Number.prototype.valueOf,
   Boolean.prototype.valueOf,
+  BigInt.prototype.valueOf,
+  Symbol.prototype.valueOf,
 ];
 
 const unbox = (node: object): unknown => {
@@ -50,6 +52,7 @@ export function fieldsMatching(value: unknown, callerNeedle: Needle): string[] {
     }
     if (
       typeof node === 'number' ||
+      typeof node === 'boolean' ||
       typeof node === 'bigint' ||
       typeof node === 'symbol'
     ) {

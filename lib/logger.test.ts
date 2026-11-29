@@ -254,6 +254,72 @@ describe('caller context: only allow-listed keys and shapes pass', () => {
     });
   });
 
+  const PRIMITIVES: [string, unknown][] = [
+    ['an unregistered string', 'RECOVERY_CODE'],
+    ['a one-time number', 482913],
+    ['a small number', 7],
+    ['a fraction', 401.5],
+    ['a boolean', true],
+    ['a bigint', BigInt(403)],
+    ['a symbol', Symbol('ERR_NETWORK')],
+    ['null', null],
+    ['undefined', undefined],
+    ['a boxed string', new String('ERR_NETWORK')],
+    ['a boxed number', new Number(403)],
+    ['a boxed boolean', new Boolean(true)],
+    ['a boxed bigint', Object(BigInt(403))],
+  ];
+
+  const VALID: Record<string, unknown> = {
+    route: '/kids/7',
+    method: 'GET',
+    status: 500,
+    durationMs: 12,
+    requestId: '9f1c2d3e-aaaa-4bbb-8ccc-1234567890ab',
+    attempt: 2,
+  };
+  it.each(
+    Object.entries(VALID).flatMap(([key, valid]) =>
+      [true, BigInt(403), Symbol('x'), null, undefined, Object(valid)].map(
+        (value) => [key, value] as const
+      )
+    )
+  )('replaces %s given %s with [REDACTED]', (key, value) => {
+    expect(extraFor({ [key]: value })).toEqual({ [key]: '[REDACTED]' });
+  });
+
+  it.each(PRIMITIVES)(
+    'marks %s as an unregistered context code',
+    (_n, code) => {
+      expect(extraFor({ code })).toEqual({ code: '[unregistered]' });
+    }
+  );
+
+  it.each(PRIMITIVES)('drops %s as a thrown code', (_n, code) => {
+    logger.error(
+      'Failed to fetch kids',
+      Object.defineProperty(new Error('x'), 'code', { value: code })
+    );
+    expect(exception()).not.toHaveProperty('code');
+    sentry.captureMessage.mockClear();
+    logger.error('Failed to fetch kids', { code });
+    expect(
+      (sentry.captureMessage.mock.calls[0][1] as Hint).extra.details
+    ).toEqual({});
+  });
+
+  it.each(['STORY_LIMIT_EXCEEDED', 'ERR_NETWORK', 403])(
+    'keeps the registered code %s in context and on a thrown value',
+    (code) => {
+      expect(extraFor({ code })).toEqual({ code });
+      logger.error(
+        'Failed to fetch kids',
+        Object.assign(new Error('x'), { code })
+      );
+      expect(exception().code).toBe(code);
+    }
+  );
+
   it('keeps a registered application code and a numeric code', () => {
     expect(extraFor({ code: 'STORY_LIMIT_EXCEEDED' })).toEqual({
       code: 'STORY_LIMIT_EXCEEDED',
@@ -278,7 +344,6 @@ describe('caller context: only allow-listed keys and shapes pass', () => {
     ['method', 'STEAL'],
     ['status', 999],
     ['status', '500'],
-    ['code', 123456],
     ['attempt', 123456],
     ['durationMs', -1],
     ['durationMs', Number.NaN],
@@ -371,7 +436,7 @@ describe('boxed primitives are not strings', () => {
     expect(hint.extra).toEqual({
       route: '[REDACTED]',
       status: '[REDACTED]',
-      code: '[REDACTED]',
+      code: '[unregistered]',
       attempt: '[REDACTED]',
       logMessage: '[unlisted message]',
       details: {},
@@ -1361,6 +1426,32 @@ describe('expected failures', () => {
     expect(sentry.captureMessage).not.toHaveBeenCalled();
   });
 
+  it.each(['/reports/Kq7Lm', '/kids/7/Kq7Lm', '/api/v1'])(
+    'sends no 401 outage event for the unregistered route %s',
+    (url) => {
+      logger.error('Failed to fetch kids', makeAxiosError(401, url), {
+        expected: true,
+      });
+      expect(sentry.addBreadcrumb).toHaveBeenCalledOnce();
+      expect(sentry.captureMessage).not.toHaveBeenCalled();
+      logger.error('Failed to fetch kids', networkError(url), {
+        expected: true,
+      });
+      expect(sentry.captureMessage).toHaveBeenCalledOnce();
+    }
+  );
+
+  it('sends a 401 outage event for a registered route under the api prefix', () => {
+    logger.error(
+      'Failed to fetch kids',
+      makeAxiosError(401, '/api/v1/kids/7'),
+      {
+        expected: true,
+      }
+    );
+    expect(sentry.captureMessage).toHaveBeenCalledOnce();
+  });
+
   it('still sends a network outage event when the endpoint is missing', () => {
     const error = networkError();
     if (error.config) {
@@ -1467,7 +1558,7 @@ describe('expected failures', () => {
     'auth/kids',
     'auth/linked-accounts',
     'stories/login',
-    '/kids/auth/login',
+    '/kids/auth',
   ])('a 401 from %s is reported', (url) => {
     logger.error('Failed to fetch kids', makeAxiosError(401, url), {
       expected: true,
@@ -1499,32 +1590,32 @@ describe('expected failures', () => {
       'options',
     ];
     const urls = Array.from({ length: 19 }, (_, n) => `kids${'/x'.repeat(n)}`);
-    const send = (method: string, url: string, network: boolean) => {
-      const error = network ? networkError(url) : makeAxiosError(401, url);
+    const send = (method: string, url: string, first: boolean) => {
+      const error = networkError(first ? url : `stories/${url}`);
       if (error.config) {
         error.config.method = method;
       }
       logger.error('Failed to fetch kids', error, { expected: true });
     };
-    for (const network of [false, true]) {
+    for (const first of [true, false]) {
       for (const method of methods) {
         for (const url of urls) {
-          send(method, url, network);
+          send(method, url, first);
         }
       }
     }
     expect(sentry.captureMessage).toHaveBeenCalledTimes(200);
     sentry.captureMessage.mockClear();
-    send('get', urls[0], false);
-    send('options', urls[18], true);
+    send('get', urls[0], true);
+    send('options', urls[18], false);
     expect(sentry.captureMessage).not.toHaveBeenCalled();
     vi.advanceTimersByTime(61_000);
-    send('options', urls[18], true);
-    send('get', urls[0], false);
+    send('options', urls[18], false);
+    send('get', urls[0], true);
     expect(sentry.captureMessage).toHaveBeenCalledTimes(2);
     sentry.captureMessage.mockClear();
-    send('options', urls[18], true);
-    send('get', urls[0], false);
+    send('options', urls[18], false);
+    send('get', urls[0], true);
     expect(sentry.captureMessage).not.toHaveBeenCalled();
   });
 

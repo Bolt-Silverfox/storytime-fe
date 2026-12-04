@@ -1,9 +1,12 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import {
+  addBreadcrumb,
   BrowserClient,
   browserTracingIntegration,
+  captureException,
   defaultStackParser,
+  getIsolationScope,
   setCurrentClient,
   startSpan,
 } from '@sentry/browser';
@@ -126,6 +129,171 @@ describe('sentry client wiring', () => {
     expect(sent).not.toContain(KID_ID);
     expect(sent).toContain('/verify-email?[Filtered]');
   });
+});
+
+describe('SDK-collected breadcrumbs', () => {
+  const SLUG = 'goldilocksandthreebears';
+  const OTHER_SLUG = 'ada-and-the-moon';
+  const QUERY_TOKEN = 'tok-Kq7Lm';
+  type Crumb = {
+    category?: string;
+    message?: string;
+    data?: Record<string, unknown>;
+  };
+
+  beforeEach(() => {
+    getIsolationScope().clearBreadcrumbs();
+  });
+
+  const send = async (crumb: Crumb & { type?: string }) => {
+    const client = await makeClient();
+    addBreadcrumb(crumb);
+    captureException(new Error('boom'));
+    await client.flush(2000);
+    const event = envelopes
+      .flatMap((envelope) => envelope[1])
+      .find(([header]) => header.type === 'event')?.[1] as
+      | { breadcrumbs?: Crumb[] }
+      | undefined;
+    expect(event).toBeDefined();
+    return {
+      crumbs: event?.breadcrumbs ?? [],
+      sent: JSON.stringify(envelopes),
+    };
+  };
+
+  it.each(['xhr', 'fetch'])(
+    'normalises story identifiers and drops the query string in a %s breadcrumb',
+    async (category) => {
+      const { crumbs, sent } = await send({
+        type: 'http',
+        category,
+        data: {
+          method: 'GET',
+          url: `https://api.storytimeapp.me/api/v1/stories/${SLUG}?token=${QUERY_TOKEN}`,
+          status_code: 500,
+        },
+      });
+
+      expect(crumbs).toHaveLength(1);
+      expect(crumbs[0]).toMatchObject({
+        category,
+        data: { url: '/api/v1/stories/:id', status_code: 500 },
+      });
+      expect(sent).not.toContain(SLUG);
+      expect(sent).not.toContain(QUERY_TOKEN);
+    }
+  );
+
+  it('replaces an unparseable breadcrumb URL instead of passing it through', async () => {
+    const { crumbs, sent } = await send({
+      type: 'http',
+      category: 'xhr',
+      data: { method: 'GET', url: { secret: SLUG }, status_code: 500 },
+    });
+
+    expect(crumbs).toHaveLength(1);
+    expect(crumbs[0].data?.url).toBe('[omitted]');
+    expect(sent).not.toContain(SLUG);
+  });
+
+  it('normalises both story URLs in a navigation breadcrumb', async () => {
+    const { crumbs, sent } = await send({
+      category: 'navigation',
+      data: {
+        from: `/story/${OTHER_SLUG}?utm=${QUERY_TOKEN}`,
+        to: `/story/${SLUG}`,
+      },
+    });
+
+    expect(crumbs).toHaveLength(1);
+    expect(crumbs[0]).toMatchObject({
+      category: 'navigation',
+      data: { from: '/story/:id', to: '/story/:id' },
+    });
+    expect(sent).not.toContain(SLUG);
+    expect(sent).not.toContain(OTHER_SLUG);
+    expect(sent).not.toContain(QUERY_TOKEN);
+  });
+
+  it('keeps a breadcrumb that is neither HTTP nor navigation unchanged', async () => {
+    const { crumbs } = await send({
+      category: 'ui.click',
+      message: 'button.play',
+    });
+
+    expect(crumbs).toHaveLength(1);
+    expect(crumbs[0]).toMatchObject({
+      category: 'ui.click',
+      message: 'button.play',
+    });
+  });
+});
+
+describe('SDK-collected request headers', () => {
+  const SLUG = 'ada-and-the-moon';
+
+  it.each([
+    ['an error event', 'event'],
+    ['a transaction', 'transaction'],
+  ] as const)(
+    'reduces the page URL on %s to its route',
+    async (_label, kind) => {
+      const client = await makeClient();
+      const request = {
+        url: `https://web.storytimeapp.me/story/${SLUG}?utm=tok-Kq7Lm`,
+        headers: { 'User-Agent': 'unit-test-agent' },
+      };
+      if (kind === 'event') {
+        client.captureEvent({ message: 'boom', request });
+      } else {
+        client.captureEvent({
+          type: 'transaction',
+          transaction: '/dashboard',
+          request,
+        });
+      }
+      await client.flush(2000);
+
+      const sent = JSON.stringify(envelopes);
+      expect(sent).not.toContain(SLUG);
+      expect(sent).not.toContain('tok-Kq7Lm');
+      expect(sent).toContain('/story/:id');
+      expect(sent).toContain('unit-test-agent');
+    }
+  );
+
+  it.each([
+    ['an error event', 'event'],
+    ['a transaction', 'transaction'],
+  ] as const)(
+    'removes the Referer header, in any casing, from %s',
+    async (_label, kind) => {
+      const client = await makeClient();
+      const request = {
+        url: 'https://web.storytimeapp.me/dashboard',
+        headers: {
+          Referer: `https://web.storytimeapp.me/story/${SLUG}`,
+          referer: `https://web.storytimeapp.me/story/${SLUG}`,
+          'User-Agent': 'unit-test-agent',
+        },
+      };
+      if (kind === 'event') {
+        client.captureEvent({ message: 'boom', request });
+      } else {
+        client.captureEvent({
+          type: 'transaction',
+          transaction: '/dashboard',
+          request,
+        });
+      }
+      await client.flush(2000);
+
+      const sent = JSON.stringify(envelopes);
+      expect(sent).not.toContain(SLUG);
+      expect(sent).toContain('unit-test-agent');
+    }
+  );
 });
 
 describe('instrumentation options', () => {

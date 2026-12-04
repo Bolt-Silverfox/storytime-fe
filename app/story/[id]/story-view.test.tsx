@@ -110,7 +110,7 @@ describe('StoryView reader voice label', () => {
     expect(reader.mock.lastCall?.[0].voiceId).toBe('uuid-2');
   });
 
-  it('no preferred + lockedVoiceId: shows locked voice name, voiceId stays null', async () => {
+  it('no preferred + lockedVoiceId: labels the default voice the backend narrates with, voiceId stays null', async () => {
     svc.getPreferredVoiceService.mockResolvedValue(null);
     svc.getVoiceAccessService.mockResolvedValue({
       isPremium: false,
@@ -119,7 +119,10 @@ describe('StoryView reader voice label', () => {
     });
     await open();
     await waitFor(() =>
-      expect(screen.getByTestId('reader').textContent).toBe('Bella')
+      expect(svc.getAvailableVoicesService).toHaveBeenCalled()
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('reader').textContent).toBe('Nimbus')
     );
     expect(reader.mock.lastCall?.[0].voiceId).toBeNull();
   });
@@ -193,8 +196,8 @@ describe('StoryView reader voice label', () => {
     svc.getPreferredVoiceService.mockResolvedValue(null);
     svc.getVoiceAccessService.mockResolvedValue({
       isPremium: false,
-      lockedVoiceId: 'BELLA',
-      defaultVoice: 'Nimbus',
+      lockedVoiceId: null,
+      defaultVoice: 'BELLA',
     });
     await open();
     await waitFor(() =>
@@ -270,8 +273,8 @@ describe('StoryView reader voice label', () => {
     svc.getVoiceAccessService
       .mockResolvedValueOnce({
         isPremium: false,
-        lockedVoiceId: 'MILO',
-        defaultVoice: 'NIMBUS',
+        lockedVoiceId: null,
+        defaultVoice: 'MILO',
       })
       .mockResolvedValueOnce({
         isPremium: false,
@@ -310,8 +313,8 @@ describe('StoryView reader voice label', () => {
       })
       .mockResolvedValueOnce({
         isPremium: false,
-        lockedVoiceId: 'MILO',
-        defaultVoice: 'NIMBUS',
+        lockedVoiceId: null,
+        defaultVoice: 'MILO',
       });
     const a = deferred();
     const b = deferred();
@@ -342,8 +345,8 @@ describe('StoryView reader voice label', () => {
     svc.getVoiceAccessService
       .mockResolvedValueOnce({
         isPremium: false,
-        lockedVoiceId: 'MILO',
-        defaultVoice: 'NIMBUS',
+        lockedVoiceId: null,
+        defaultVoice: 'MILO',
       })
       .mockResolvedValueOnce({
         isPremium: false,

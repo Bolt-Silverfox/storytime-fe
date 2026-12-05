@@ -33,6 +33,8 @@ const API_KEY = process.env.NEXT_PUBLIC_API_KEY;
 
 const isGuestUrl = (url: string | undefined) => /^\/?guest\//.test(url ?? '');
 
+export const apiV2Config = { baseURL: `${API_ORIGIN}/api/v2/` };
+
 const api = axios.create({
   baseURL: `${API_ORIGIN}/api/v1/`,
   headers: {

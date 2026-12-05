@@ -1,6 +1,6 @@
 import { AxiosError } from 'axios';
 import Cookies from 'js-cookie';
-import api from '@/lib/axios';
+import api, { apiV2Config } from '@/lib/axios';
 import { logger } from '@/lib/logger';
 import { isSessionActive } from '@/lib/session-cookies';
 
@@ -388,7 +388,11 @@ export const sendVerificationEmailService = async (email: string) => {
 
 export const requestPasswordResetService = async (email: string) => {
   try {
-    const response = await api.post('auth/request-password-reset', { email });
+    const response = await api.post(
+      'auth/request-password-reset',
+      { email },
+      apiV2Config
+    );
     return response.data;
   } catch (error: unknown) {
     if (error instanceof AxiosError) {
@@ -419,10 +423,11 @@ export const validateResetTokenService = async ({
   email: string;
 }) => {
   try {
-    const response = await api.post('auth/validate-reset-token', {
-      token,
-      email,
-    });
+    const response = await api.post(
+      'auth/validate-reset-token',
+      { token, email },
+      apiV2Config
+    );
     return response.data;
   } catch (error: unknown) {
     if (error instanceof AxiosError) {
@@ -455,11 +460,11 @@ export const resetPasswordService = async ({
   newPassword: string;
 }) => {
   try {
-    const response = await api.post('auth/reset-password', {
-      token,
-      email,
-      newPassword,
-    });
+    const response = await api.post(
+      'auth/reset-password',
+      { token, email, newPassword },
+      apiV2Config
+    );
     return response.data;
   } catch (error: unknown) {
     if (error instanceof AxiosError) {

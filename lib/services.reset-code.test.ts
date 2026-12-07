@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const post = vi.hoisted(() => vi.fn());
-vi.mock('@/lib/axios', () => ({ default: { post } }));
+vi.mock('@/lib/axios', () => ({
+  default: { post },
+  apiV2Config: { baseURL: 'https://api.example.test/api/v2/' },
+}));
 
 import { resetPasswordService, validateResetTokenService } from './services';
 

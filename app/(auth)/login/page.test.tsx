@@ -17,6 +17,7 @@ vi.mock('@/components/auth/oauth-buttons', () => ({
   OAuthButtons: () => null,
 }));
 vi.mock('@/lib/axios', () => ({ default: { post: vi.fn() } }));
+vi.mock('@/lib/feature-flags', () => ({ PASSWORDLESS_ENABLED: true }));
 
 import Page from './page';
 

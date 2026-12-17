@@ -1,6 +1,7 @@
 import { AxiosError } from 'axios';
 import Cookies from 'js-cookie';
 import api, { apiV2Config } from '@/lib/axios';
+import { PASSWORDLESS_ENABLED } from '@/lib/feature-flags';
 import { logger } from '@/lib/logger';
 import { isSessionActive } from '@/lib/session-cookies';
 
@@ -241,6 +242,12 @@ export interface PasswordlessSignInResult {
   isNewUser?: boolean;
 }
 
+const assertPasswordlessEnabled = () => {
+  if (!PASSWORDLESS_ENABLED) {
+    throw { message: 'Email sign-in is not available', status: 404 };
+  }
+};
+
 const guestSessionConfig = () => {
   const guestSessionId = Cookies.get('guestSessionId');
   return guestSessionId
@@ -251,6 +258,7 @@ const guestSessionConfig = () => {
 export const passwordlessRequestService = async (
   email: string
 ): Promise<PasswordlessRequestResult> => {
+  assertPasswordlessEnabled();
   try {
     const response = await api.post('auth/passwordless/request', { email });
     return response.data;
@@ -263,6 +271,7 @@ export const passwordlessVerifyService = async (
   email: string,
   code: string
 ): Promise<PasswordlessSignInResult> => {
+  assertPasswordlessEnabled();
   try {
     const response = await api.post(
       'auth/passwordless/verify',
@@ -280,6 +289,7 @@ export const passwordlessVerifyService = async (
 export const passwordlessConsumeService = async (
   token: string
 ): Promise<PasswordlessSignInResult> => {
+  assertPasswordlessEnabled();
   try {
     const response = await api.post(
       'auth/passwordless/consume',

@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ post: vi.fn() }));
 vi.mock('@/lib/axios', () => ({ default: { post: mocks.post } }));
+vi.mock('@/lib/feature-flags', () => ({ PASSWORDLESS_ENABLED: true }));
 
 import {
   passwordlessConsumeService,

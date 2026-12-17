@@ -1,3 +1,4 @@
+import { PASSWORDLESS_ENABLED } from '@/lib/feature-flags';
 import type { PasswordlessSignInResult } from '@/lib/services';
 
 const UNAVAILABLE_KEY = 'passwordlessUnavailable';
@@ -15,6 +16,9 @@ export const markPasswordlessUnavailable = () => {
 };
 
 export const isPasswordlessUnavailable = () => {
+  if (!PASSWORDLESS_ENABLED) {
+    return true;
+  }
   try {
     return sessionStorage.getItem(UNAVAILABLE_KEY) === '1';
   } catch {

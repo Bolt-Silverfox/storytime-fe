@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/axios', () => ({ default: { post: mocks.post } }));
+vi.mock('@/lib/feature-flags', () => ({ PASSWORDLESS_ENABLED: true }));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: mocks.push, replace: mocks.replace }),
 }));

@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   MobileNav,
   MobileNavHeader,
@@ -11,21 +11,25 @@ import {
   Navbar,
   NavItems,
 } from '@/components/ui/resizable-navbar';
-import { isUserLoggedIn } from '@/lib/services';
+import { AUTH_PENDING, useAuthState } from '@/lib/use-auth-state';
 import { cn } from '@/lib/utils';
+import { NoScriptAuthStyle } from './auth-link';
 import { Logo } from './logo';
+import { ModeToggle } from './mode-toggle';
 import { buttonVariants } from './ui/button';
 import { ScrollProgress } from './ui/scroll-progress';
 
 export function AppNavbar() {
-  // Reflect auth state so a signed-in visitor sees "Go to app" instead of
-  // Login/Get started. Read after mount to avoid an SSR/client hydration
-  // mismatch (both render logged-out first, then this updates).
-  const [loggedIn, setLoggedIn] = useState(false);
+  // 'unknown' during SSR/hydration: the guest buttons are rendered
+  // `visibility: hidden` (they keep their size, and hidden elements can't be
+  // focused or clicked) so a signed-in visitor never sees them. The right-hand
+  // button slot has a fixed minimum width (the guest buttons' width, right
+  // aligned) in every state, so the theme toggle does not move when auth resolves to guest or signed in. Without JS the state
+  // never resolves, so the <noscript> rule below shows the guest buttons.
+  const auth = useAuthState();
+  const loggedIn = auth === 'in';
+  const pending = auth === 'unknown';
   const pathname = usePathname();
-  useEffect(() => {
-    setLoggedIn(isUserLoggedIn());
-  }, []);
 
   const navItems = [
     {
@@ -50,54 +54,66 @@ export function AppNavbar() {
 
   return (
     <div className='relative w-full'>
+      <NoScriptAuthStyle />
       <Navbar className='fixed top-5 inset-x-0 mx-auto z-50'>
         <NavBody visible={true}>
           <ScrollProgress className='top-[-5px]' />
           <Logo />
           <NavItems items={navItems} />
           <div className='flex items-center gap-4 relative'>
-            {loggedIn ? (
-              <Link
-                href='/dashboard'
-                className={cn(
-                  buttonVariants({ variant: 'primary' }),
-                  'px-9 h-auto py-4'
-                )}
-              >
-                Go to app
-              </Link>
-            ) : (
-              <>
+            <ModeToggle />
+            <div className='flex min-w-[272px] justify-end'>
+              {loggedIn ? (
                 <Link
-                  href='/login'
-                  className={cn(
-                    buttonVariants({ variant: 'outline' }),
-                    'rounded-full bg-transparent border-[#EC4007] border px-9 h-auto py-4'
-                  )}
-                >
-                  Login
-                </Link>
-                <Link
-                  href='/register'
+                  href='/dashboard'
                   className={cn(
                     buttonVariants({ variant: 'primary' }),
                     'px-9 h-auto py-4'
                   )}
                 >
-                  Get started
+                  Go to app
                 </Link>
-              </>
-            )}
+              ) : (
+                <div
+                  className={cn(
+                    'flex items-center gap-4',
+                    pending && AUTH_PENDING
+                  )}
+                >
+                  <Link
+                    href='/login'
+                    className={cn(
+                      buttonVariants({ variant: 'outline' }),
+                      'rounded-full bg-transparent border-brand border px-9 h-auto py-4'
+                    )}
+                  >
+                    Login
+                  </Link>
+                  <Link
+                    href='/register'
+                    className={cn(
+                      buttonVariants({ variant: 'primary' }),
+                      'px-9 h-auto py-4'
+                    )}
+                  >
+                    Get started
+                  </Link>
+                </div>
+              )}
+            </div>
           </div>
         </NavBody>
 
         <MobileNav>
           <MobileNavHeader>
             <Logo />
-            <MobileNavToggle
-              isOpen={isMobileMenuOpen}
-              onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-            />
+            <div className='flex items-center gap-3'>
+              <ModeToggle />
+              <MobileNavToggle
+                isOpen={isMobileMenuOpen}
+                onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+              />
+            </div>
           </MobileNavHeader>
 
           <MobileNavMenu
@@ -110,7 +126,7 @@ export function AppNavbar() {
                   key={`mobile-link-${item.name}`}
                   href={item.link}
                   onClick={() => setIsMobileMenuOpen(false)}
-                  className='relative text-neutral-600 dark:text-neutral-300'
+                  className='relative text-neutral-600 dark:text-body'
                   aria-current={pathname === item.link ? 'page' : undefined}
                 >
                   <span className='block'>{item.name}</span>
@@ -130,13 +146,15 @@ export function AppNavbar() {
                   Go to app
                 </Link>
               ) : (
-                <>
+                <div
+                  className={cn('flex flex-col gap-4', pending && AUTH_PENDING)}
+                >
                   <Link
                     href='/login'
                     onClick={() => setIsMobileMenuOpen(false)}
                     className={cn(
                       buttonVariants({ variant: 'outline' }),
-                      'rounded-full bg-transparent border-[#EC4007] border px-9 h-auto py-4'
+                      'rounded-full bg-transparent border-brand border px-9 h-auto py-4'
                     )}
                   >
                     Login
@@ -151,7 +169,7 @@ export function AppNavbar() {
                   >
                     Get started
                   </Link>
-                </>
+                </div>
               )}
             </div>
           </MobileNavMenu>

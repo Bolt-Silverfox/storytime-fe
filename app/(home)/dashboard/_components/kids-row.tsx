@@ -2,6 +2,7 @@
 import { motion as m } from 'motion/react';
 import { useEffect, useState } from 'react';
 import KidsCard from '@/components/kids-card';
+import { logger } from '@/lib/logger';
 import { getKidsService } from '@/lib/services';
 import kid1 from '@/public/kid-3.svg';
 import kid3 from '@/public/kid-3.svg';
@@ -30,7 +31,9 @@ const KidsRow = () => {
         }));
         setKids(mappedKids);
       } catch (error) {
-        console.error('Failed to fetch kids:', error);
+        logger.error('Failed to fetch kids', error, {
+          expected: 'auto',
+        });
         setKids([]);
       } finally {
         setLoading(false);
@@ -43,13 +46,13 @@ const KidsRow = () => {
   if (loading) {
     return (
       <div className='mt-10'>
-        <h2 className='text-[#4A413F] text-base not-italic font-normal leading-5 font-abeezee mb-4'>
+        <h2 className='text-body text-base not-italic font-normal leading-5 font-abeezee mb-4'>
           Your Kids
         </h2>
         <div className='grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4'>
           {[1, 2, 3, 4].map((i) => (
             <div key={i} className='animate-pulse'>
-              <div className='border-stone-100 bg-gray-200 px-4 py-3 rounded-3xl border-[0.5px] border-solid flex items-center gap-3 h-20' />
+              <div className='border-hairline bg-gray-200 dark:bg-line-mid px-4 py-3 rounded-3xl border-[0.5px] border-solid flex items-center gap-3 h-20' />
             </div>
           ))}
         </div>
@@ -59,7 +62,7 @@ const KidsRow = () => {
 
   return (
     <div className='mt-10'>
-      <h2 className='text-[#4A413F] text-base not-italic font-normal leading-5 font-abeezee mb-4'>
+      <h2 className='text-body text-base not-italic font-normal leading-5 font-abeezee mb-4'>
         Your Kids
       </h2>
       <div className='grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4'>

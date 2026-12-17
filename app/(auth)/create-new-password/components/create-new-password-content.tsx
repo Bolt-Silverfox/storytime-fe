@@ -1,8 +1,8 @@
 'use client';
 
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useRouter, useSearchParams } from 'next/navigation';
-import { useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 import { z } from 'zod';
@@ -18,6 +18,12 @@ import {
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { PasswordInputToggle } from '@/components/ui/password-input-toggle';
+import { useMountedRef } from '@/hooks/use-mounted-ref';
+import {
+  clearResetSessionIfUnchanged,
+  type ResetSession,
+  readResetSession,
+} from '@/lib/reset-session';
 import { resetPasswordService } from '@/lib/services';
 import { cn } from '@/lib/utils';
 
@@ -58,24 +64,36 @@ const FormSchema = z
 
 export const CreateNewPasswordContent = () => {
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const token = searchParams.get('token');
-  const email = searchParams.get('email');
+  const [session, setSession] = useState<ResetSession | null>(null);
   const [passwordType, setPasswordType] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
+  const submitting = useRef(false);
+  const mounted = useMountedRef();
 
   const form = useForm<z.infer<typeof FormSchema>>({
     resolver: zodResolver(FormSchema),
     mode: 'onChange',
   });
 
-  async function onSubmit(data: z.infer<typeof FormSchema>) {
-    if (!(token && email)) {
-      toast.error(
-        'Reset link is missing information. Please request a new one.'
-      );
+  useEffect(() => {
+    if (window.location.search) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+    const stored = readResetSession();
+    if (!stored) {
+      toast.error('Start the reset again to continue.');
+      router.replace('/forgot-password');
       return;
     }
+    setSession(stored);
+  }, [router]);
+
+  async function onSubmit(data: z.infer<typeof FormSchema>) {
+    if (!session || submitting.current) {
+      return;
+    }
+    submitting.current = true;
+    const { token, email } = session;
     setIsLoading(true);
 
     try {
@@ -85,17 +103,25 @@ export const CreateNewPasswordContent = () => {
         newPassword: data.password,
       });
 
+      clearResetSessionIfUnchanged(session);
+      if (!mounted.current) {
+        return;
+      }
       toast.success(response.message);
       router.push('/create-new-password/success');
       // biome-ignore lint/suspicious/noExplicitAny: the caught value is untyped; only .message is read below
     } catch (err: any) {
-      toast.error(err.message || 'Something went wrong');
+      submitting.current = false;
+      if (!mounted.current) {
+        return;
+      }
+      toast.error(err?.message || 'Something went wrong');
     } finally {
       setIsLoading(false);
     }
   }
 
-  if (isLoading) {
+  if (isLoading || !session) {
     return <PageLoader />;
   }
 
@@ -103,10 +129,10 @@ export const CreateNewPasswordContent = () => {
     <div className='md:space-y-[103px]'>
       <div className='space-y-[26px] flex flex-col items-center'>
         <div className='space-y-1.5 text-center w-full'>
-          <p className='text-[#221D1D] dark:text-white text-[34px] font-bold font-qilka'>
+          <p className='text-strong text-[34px] font-bold font-qilka'>
             Create new password
           </p>
-          <p className='text-[#4A413F] max-w-[539px] mx-auto dark:text-white font-abeezee'>
+          <p className='text-body max-w-[539px] mx-auto font-abeezee'>
             Create a new password
           </p>
         </div>
@@ -117,7 +143,7 @@ export const CreateNewPasswordContent = () => {
           className='max-w-[539px] mx-auto space-y-10'
         >
           <div className='space-y-6'>
-            <h1 className='text-center font-qilka font-bold text-[26px] text-[#221D1D] dark:text-white'>
+            <h1 className='text-center font-qilka font-bold text-[26px] text-strong'>
               Provide your details
             </h1>
 
@@ -167,7 +193,7 @@ export const CreateNewPasswordContent = () => {
                   </FormControl>
                   <FormMessage
                     className={cn(
-                      'text-[#4A413F]',
+                      'text-body',
                       form.formState.errors.confirm_password &&
                         'text-destructive'
                     )}
